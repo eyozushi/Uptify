@@ -159,18 +159,92 @@ List<LyricNoteItem> _getVisibleNotes() {
   bool hasAddedNewLine = false;
   
   controller.addListener(() {
-    if (!_isUpdating) {
-      final currentText = controller.text;
+  if (!_isUpdating) {
+    final currentText = controller.text;
+    
+    print('🐛 リスナー発火: index=$index, currentText="$currentText" (length=${currentText.length}), previousText="$previousText" (length=${previousText.length})');
+    
+    final currentTextClean = currentText.startsWith(_dummyChar) 
+        ? currentText.substring(_dummyChar.length) 
+        : currentText;
+    final previousTextClean = previousText.startsWith(_dummyChar) 
+        ? previousText.substring(_dummyChar.length) 
+        : previousText;
+    
+    // 🆕 追加: 行の先頭でデリートによる半角スペース削除を検知（入力がある場合）
+    if (!currentText.startsWith(_dummyChar) && 
+        previousText.startsWith(_dummyChar) && 
+        currentTextClean.isNotEmpty &&
+        index > 0) {
       
-      print('🐛 リスナー発火: index=$index, currentText="$currentText" (length=${currentText.length}), previousText="$previousText" (length=${previousText.length})');
-      
-      // 🆕 修正: _dummyChar を除去してクリーンなテキストを取得
-      final currentTextClean = currentText.startsWith(_dummyChar) 
-          ? currentText.substring(_dummyChar.length) 
-          : currentText;
-      final previousTextClean = previousText.startsWith(_dummyChar) 
-          ? previousText.substring(_dummyChar.length) 
-          : previousText;
+      final realIndex = _getRealIndex(index);
+      if (realIndex != -1) {
+        final currentNote = _notes[realIndex];
+        
+        // Level 0, 2（通常の子）, 3 の場合のみ処理
+        final isLevel2Normal = currentNote.level == 2 && currentNote.isCollapsed != true;
+        final shouldHandleMerge = currentNote.level == 0 || isLevel2Normal || currentNote.level == 3;
+        
+        if (shouldHandleMerge && !_isUpdating) {
+          print('🔍 半角スペース削除検知（入力あり） → 前の行と結合');
+          
+          _isUpdating = true;
+          
+          // 前の行の visibleIndex と realIndex を取得
+          final prevVisibleIndex = index - 1;
+          final prevRealIndex = _getRealIndex(prevVisibleIndex);
+          
+          if (prevRealIndex != -1 && prevVisibleIndex < _controllers.length) {
+            // 前の行のテキストを取得
+            final prevText = _controllers[prevVisibleIndex].text;
+            final prevTextClean = prevText.startsWith(_dummyChar)
+                ? prevText.substring(_dummyChar.length)
+                : prevText;
+            final prevLength = prevTextClean.length;
+            
+            // 前の行のデータを更新
+            final mergedTextClean = prevTextClean + currentTextClean;
+            _notes[prevRealIndex] = _notes[prevRealIndex].copyWith(
+              text: mergedTextClean,
+            );
+            
+            // 前の行のコントローラーを更新
+            final mergedText = _dummyChar + mergedTextClean;
+            _controllers[prevVisibleIndex].text = mergedText;
+            
+            // フォーカスを先に移動
+            _focusNodes[prevVisibleIndex].requestFocus();
+
+// 現在の行を削除
+_notes.removeAt(realIndex);
+
+// 🔧 修正: dispose を addPostFrameCallback 内で実行
+WidgetsBinding.instance.addPostFrameCallback((_) {
+  _controllers[index].dispose();
+  _focusNodes[index].dispose();
+  _controllers.removeAt(index);
+  _focusNodes.removeAt(index);
+  
+  // カーソル位置を設定
+  if (prevVisibleIndex < _controllers.length) {
+    _controllers[prevVisibleIndex].selection = 
+        TextSelection.collapsed(offset: _dummyChar.length + prevLength);
+  }
+  
+  // setState を呼ぶ
+  if (mounted) {
+    setState(() {});
+  }
+  
+  _isUpdating = false;
+});
+
+previousText = _dummyChar + mergedTextClean;
+return;
+          }
+        }
+      }
+    }
     
     // 🔧 追加：改行が入力された時の処理
 final hasNewline = currentText.contains('\n') && !previousText.contains('\n');
@@ -2843,105 +2917,118 @@ class _AutoScrollTextState extends State<AutoScrollText> with SingleTickerProvid
       vsync: this,
       duration: const Duration(seconds: 5),
     );
-    
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkIfNeedsScroll();
-    });
+    _animationController.addStatusListener(_onAnimationStatus);
+    _animationController.addListener(_onAnimationTick);
+    // No postFrameCallback needed — LayoutBuilder drives overflow detection on every build.
   }
 
   @override
   void dispose() {
+    _animationController.removeStatusListener(_onAnimationStatus);
+    _animationController.removeListener(_onAnimationTick);
     _scrollController.dispose();
     _animationController.dispose();
     super.dispose();
   }
 
-  @override
-  void didUpdateWidget(AutoScrollText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _checkIfNeedsScroll();
+  // didUpdateWidget removed — LayoutBuilder re-runs on every rebuild automatically.
+
+  void _onAnimationStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status == AnimationStatus.completed) {
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted && _needsScroll) {
+          _scrollController.jumpTo(0);
+          Future.delayed(const Duration(seconds: 2), () {
+            if (mounted && _needsScroll) {
+              _animationController.forward(from: 0);
+            }
+          });
+        }
       });
     }
   }
 
-  void _checkIfNeedsScroll() {
-    if (!mounted) return;
-    
-    final textPainter = TextPainter(
-      text: TextSpan(text: widget.text, style: widget.style),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
-    
-    _textWidth = textPainter.width;
-    
-    if (_scrollController.hasClients) {
-      _containerWidth = _scrollController.position.viewportDimension;
-      _needsScroll = _textWidth > _containerWidth;
-      
-      if (_needsScroll) {
-        _startScrollAnimation();
-      } else {
-        _animationController.stop();
+  void _onAnimationTick() {
+    if (mounted && _scrollController.hasClients && _needsScroll) {
+      final scrollDistance = _textWidth - _containerWidth;
+      if (scrollDistance > 0) {
+        _scrollController.jumpTo(_animationController.value * scrollDistance);
       }
     }
   }
 
-  void _startScrollAnimation() {
-    if (!mounted || !_needsScroll) return;
-    
-    final scrollDistance = _textWidth - _containerWidth + 20;
-    final duration = Duration(milliseconds: (scrollDistance * 30).toInt());
-    
-    _animationController.duration = duration;
-    
-    _animationController.addStatusListener((status) {
-      if (!mounted) return;
-      
-      if (status == AnimationStatus.completed) {
+  // Idempotent: early-returns when state is unchanged.
+  void _applyScrollState(bool overflows, double textWidth, double containerWidth) {
+    if (_needsScroll == overflows && _containerWidth == containerWidth) return;
+
+    _needsScroll = overflows;
+    _textWidth = textWidth;
+    _containerWidth = containerWidth;
+
+    _animationController.stop();
+    _animationController.reset();
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+
+    if (overflows) {
+      final scrollDistance = textWidth - containerWidth;
+      if (scrollDistance > 0) {
+        _animationController.duration =
+            Duration(milliseconds: (scrollDistance * 30).toInt());
         Future.delayed(const Duration(seconds: 2), () {
-          if (mounted) {
-            _scrollController.jumpTo(0);
-            Future.delayed(const Duration(seconds: 2), () {
-              if (mounted && _needsScroll) {
-                _animationController.forward(from: 0);
-              }
-            });
+          if (mounted && _needsScroll) {
+            _animationController.forward(from: 0);
           }
         });
       }
-    });
-    
-    _animationController.addListener(() {
-      if (mounted && _scrollController.hasClients) {
-        final scrollDistance = _textWidth - _containerWidth + 20;
-        _scrollController.jumpTo(_animationController.value * scrollDistance);
-      }
-    });
-    
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted && _needsScroll) {
-        _animationController.forward();
-      }
-    });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: widget.onTap,
-      child: SingleChildScrollView(
-        controller: _scrollController,
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        child: Text(
-          widget.text,
-          style: widget.style,
-          maxLines: 1,
-          overflow: TextOverflow.visible,
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Flutter's built-in overflow detection: constrained layout + didExceedMaxLines.
+          final tp = TextPainter(
+            text: TextSpan(text: widget.text, style: widget.style),
+            textDirection: TextDirection.ltr,
+            maxLines: 1,
+          )..layout(maxWidth: constraints.maxWidth);
+
+          final bool overflows = tp.didExceedMaxLines;
+
+          // Measure unconstrained width only when needed (for scroll distance).
+          double fullTextWidth = 0;
+          if (overflows) {
+            final tpFull = TextPainter(
+              text: TextSpan(text: widget.text, style: widget.style),
+              textDirection: TextDirection.ltr,
+              maxLines: 1,
+            )..layout();
+            fullTextWidth = tpFull.width;
+          }
+
+          // Apply animation state after layout, safely outside build.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _applyScrollState(overflows, fullTextWidth, constraints.maxWidth);
+          });
+
+          return ClipRect(
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              child: Text(
+                widget.text,
+                style: widget.style,
+                maxLines: 1,
+                overflow: TextOverflow.visible,
+              ),
+            ),
+          );
+        },
       ),
     );
   }
