@@ -1,6 +1,7 @@
 import Flutter
 import UIKit
 import UserNotifications
+import Firebase
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -9,7 +10,10 @@ import UserNotifications
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     
-    // 🔔 重要: フォアグラウンド通知を有効化
+    // ✅ Firebase初期化（APNsトークン取得に必要）
+    FirebaseApp.configure()
+    
+    // 🔔 フォアグラウンド通知を有効化
     if #available(iOS 10.0, *) {
       UNUserNotificationCenter.current().delegate = self
     }
@@ -18,12 +22,10 @@ import UserNotifications
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
   
-  // 🔔 重要: フォアグラウンド時の通知表示を許可
   @available(iOS 10.0, *)
   override func userNotificationCenter(_ center: UNUserNotificationCenter,
                                       willPresent notification: UNNotification,
                                       withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-    // フォアグラウンド時でも通知を表示（アラート、音、バッジすべて有効）
     completionHandler([.alert, .sound, .badge])
   }
   
@@ -31,7 +33,6 @@ import UserNotifications
   override func userNotificationCenter(_ center: UNUserNotificationCenter,
                                       didReceive response: UNNotificationResponse,
                                       withCompletionHandler completionHandler: @escaping () -> Void) {
-    // 通知タップ時の処理
-    completionHandler()
+    super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
   }
 }

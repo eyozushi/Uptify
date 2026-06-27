@@ -1,5 +1,6 @@
 // home_screen.dart - 時間帯別挨拶対応版
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'app_settings_screen.dart';
@@ -11,10 +12,21 @@ import '../services/habit_breaker_service.dart';
 import '../services/task_completion_service.dart';
 import '../services/update_notification_service.dart';
 import '../services/record_gauge_service.dart';
+import '../services/checkin_service.dart';
+import '../models/daily_checkin.dart';
 import '../widgets/update_banner.dart';
 import '../widgets/record_gauge_widget.dart';
+import 'morning_checkin_screen.dart';
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:palette_generator/palette_generator.dart'; // 🆕 追加
+
+class _VibeEntry {
+  final String text;
+  final bool isTask;
+  final Uint8List? albumCover;
+  _VibeEntry.text(this.text) : isTask = false, albumCover = null;
+  _VibeEntry.task(this.text, this.albumCover) : isTask = true;
+}
 
 class HomeScreen extends StatefulWidget {
   final VoidCallback? onDataUpdated;
@@ -51,8 +63,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final TaskCompletionService _taskCompletionService = TaskCompletionService();
   int _consecutiveDays = 0;
   
-  String _idealSelf = '自分の理想像';
-  String _artistName = '自分の名前';
+  String _idealSelf = 'My Dream Self';
+  String _artistName = 'My Name';
   List<TaskItem> _tasks = [];
   String _albumImage = '';
   Uint8List? _imageBytes;
@@ -70,6 +82,13 @@ class _HomeScreenState extends State<HomeScreen> {
 UpdateNotification? _updateNotification;
 final UpdateNotificationService _updateNotificationService = UpdateNotificationService();
 
+  final CheckinService _checkinService = CheckinService();
+  DailyCheckin? _todayCheckin;
+  int _vibeIndex = 0;
+  Timer? _vibeTimer;
+  PageController? _vibePageController;
+  static const int _kVibeMiddle = 5000;
+
   @override
   void initState() {
     super.initState();
@@ -86,6 +105,14 @@ final UpdateNotificationService _updateNotificationService = UpdateNotificationS
     _loadRecordStateAndCheckCompletion();
     _loadConsecutiveDays();
     _checkForUpdateNotification();
+    _loadCheckinData();
+  }
+
+  @override
+  void dispose() {
+    _vibeTimer?.cancel();
+    _vibePageController?.dispose();
+    super.dispose();
   }
 
   @override
@@ -94,7 +121,8 @@ void didUpdateWidget(covariant HomeScreen oldWidget) {
   // 画面が再表示されたらデータをリロード
   _checkAndRefreshIfNeeded();
   _loadData();
-  _loadConsecutiveDays(); // 🆕 追加：Task Streakも再読み込み
+  _loadConsecutiveDays();
+  _loadCheckinData();
 }
 
   Future<void> _checkAndRefreshIfNeeded() async {
@@ -220,6 +248,98 @@ Future<void> _checkForUpdateNotification() async {
   } catch (e) {
     print('❌ アップデート通知チェックエラー: $e');
   }
+}
+
+Future<void> _loadCheckinData() async {
+  try {
+    final now = DateTime.now();
+    final date =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final checkin = await _checkinService.getTodayCheckin(date);
+    if (mounted) {
+      setState(() {
+        _todayCheckin = checkin;
+        _vibeIndex = 0;
+      });
+      _startVibeTimer();
+    }
+  } catch (_) {}
+}
+
+String? _getSelectedTaskTitle() {
+  final taskId = _todayCheckin?.selectedTaskId;
+  if (taskId == null) return null;
+  final albumId = _todayCheckin!.selectedAlbumId;
+  if (albumId == null) {
+    try { return _tasks.firstWhere((t) => t.id == taskId).title; } catch (_) { return null; }
+  }
+  for (final album in _singleAlbums) {
+    if (album.id == albumId) {
+      try { return album.tasks.firstWhere((t) => t.id == taskId).title; } catch (_) { return null; }
+    }
+  }
+  return null;
+}
+
+Uint8List? _getSelectedTaskCover() {
+  final albumId = _todayCheckin?.selectedAlbumId;
+  if (albumId == null) return widget.imageBytes ?? _imageBytes;
+  for (final album in _singleAlbums) {
+    if (album.id == albumId) return album.albumCoverImage;
+  }
+  return null;
+}
+
+List<_VibeEntry> get _vibeEntries {
+  final entries = <_VibeEntry>[];
+  final ideal = _todayCheckin?.morningIdeal.trim() ?? '';
+  if (ideal.isNotEmpty) entries.add(_VibeEntry.text(ideal));
+  final notToDo = (_todayCheckin?.notToDoList.isNotEmpty == true)
+      ? _todayCheckin!.notToDoList.first.trim()
+      : '';
+  if (notToDo.isNotEmpty) entries.add(_VibeEntry.text(notToDo));
+  final taskTitle = _getSelectedTaskTitle()?.trim() ?? '';
+  if (taskTitle.isNotEmpty) entries.add(_VibeEntry.task(taskTitle, _getSelectedTaskCover()));
+  final evening = _todayCheckin?.eveningReflection.trim() ?? '';
+  if (evening.isNotEmpty) entries.add(_VibeEntry.text(evening));
+  final tomorrow = _todayCheckin?.tomorrowNote.trim() ?? '';
+  if (tomorrow.isNotEmpty) entries.add(_VibeEntry.text(tomorrow));
+  return entries;
+}
+
+void _startVibeTimer() {
+  _vibeTimer?.cancel();
+  _vibePageController?.dispose();
+
+  final entries = _vibeEntries;
+  if (entries.isEmpty) {
+    _vibePageController = null;
+    return;
+  }
+
+  _vibeIndex = 0;
+  _vibePageController = PageController(initialPage: _kVibeMiddle);
+
+  if (entries.length <= 1) return;
+
+  _vibeTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    if (mounted && (_vibePageController?.hasClients ?? false)) {
+      _vibePageController!.nextPage(
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeInOut,
+      );
+    }
+  });
+}
+
+void _openMorningCheckin() {
+  Navigator.of(context)
+      .push(MaterialPageRoute(
+        builder: (_) => MorningCheckinScreen(
+          onClose: () => Navigator.of(context).pop(),
+        ),
+      ))
+      .then((_) => _loadCheckinData());
 }
 
 /// 🆕 新規追加：通知を非表示にする
@@ -352,8 +472,8 @@ Future<void> _refreshConsecutiveDays() async {
     final singleAlbums = await _dataService.loadSingleAlbums();
     
     setState(() {
-      _idealSelf = data['idealSelf'] ?? '自分の理想像';
-      _artistName = data['artistName'] ?? '自分の名前';
+      _idealSelf = data['idealSelf'] ?? 'My Dream Self';
+      _artistName = data['artistName'] ?? 'My Name';
       _albumImage = data['albumImagePath'] ?? '';
       _singleAlbums = singleAlbums;
       
@@ -587,64 +707,142 @@ Future<void> _refreshConsecutiveDays() async {
     );
   }
 
-  /// 🔧 修正：連続タスク実行記録セクションを構築
-Widget _buildConsecutiveDaysSection() {
+  Widget _buildConsecutiveDaysSection() {
   return Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      // 🆕 追加：セクションヘッダー（統一スタイル）
-      const Align(
-        alignment: Alignment.centerLeft,
-        child: Text(
-          'Task Streak',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 22,
-            fontWeight: FontWeight.w900,
-            fontFamily: 'Hiragino Sans',
-            letterSpacing: -1.0,
-          ),
+      const Text(
+        'Vibe',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 22,
+          fontWeight: FontWeight.w900,
+          fontFamily: 'Hiragino Sans',
+          letterSpacing: -1.0,
         ),
       ),
-      
-      const SizedBox(height: 20),
-      
-      // 日数表示カード
-      Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            Text(
-              '$_consecutiveDays',
-              style: const TextStyle(
-                color: Color(0xFF1DB954),
-                fontSize: 48,
-                fontWeight: FontWeight.w900,
-                fontFamily: 'Hiragino Sans',
-              ),
-            ),
-            const SizedBox(width: 8),
-            const Text(
-              'days',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'Hiragino Sans',
-              ),
-            ),
-          ],
-        ),
-      ),
+      const SizedBox(height: 12),
+      SizedBox(height: 100, child: _buildCheckinCard()),
     ],
+  );
+}
+
+Widget _buildCheckinCard() {
+  final entries = _vibeEntries;
+
+  return GestureDetector(
+    onTap: _openMorningCheckin,
+    child: Container(
+      width: double.infinity,
+      height: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.hardEdge,
+      child: entries.isEmpty || _vibePageController == null
+          ? Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add, color: Colors.white.withOpacity(0.25), size: 18),
+                    const SizedBox(width: 6),
+                    const Text(
+                      "Today's Log",
+                      style: TextStyle(
+                        fontFamily: 'Hiragino Sans',
+                        fontSize: 11,
+                        color: Colors.white30,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : PageView.builder(
+              controller: _vibePageController,
+              scrollDirection: Axis.horizontal,
+              itemCount: _kVibeMiddle * 2,
+              onPageChanged: (page) {
+                setState(() {
+                  _vibeIndex = page % entries.length;
+                });
+              },
+              itemBuilder: (context, page) {
+                final entry = entries[page % entries.length];
+                return _buildVibePageItem(entry);
+              },
+            ),
+    ),
+  );
+}
+
+Widget _buildVibePageItem(_VibeEntry entry) {
+  if (entry.isTask) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: entry.albumCover != null
+                ? Image.memory(
+                    entry.albumCover!,
+                    width: 76,
+                    height: 76,
+                    fit: BoxFit.cover,
+                  )
+                : Container(
+                    width: 76,
+                    height: 76,
+                    color: Colors.white12,
+                    child: const Icon(Icons.music_note, color: Colors.white30, size: 28),
+                  ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: AutoSizeText(
+              entry.text,
+              style: const TextStyle(
+                fontFamily: 'Hiragino Sans',
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: Color(0xFF1DB954),
+                height: 1.2,
+                letterSpacing: -0.5,
+              ),
+              maxLines: 3,
+              minFontSize: 10,
+              textAlign: TextAlign.left,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: AutoSizeText(
+        entry.text,
+        style: const TextStyle(
+          fontFamily: 'Hiragino Sans',
+          fontSize: 26,
+          fontWeight: FontWeight.w900,
+          color: Color(0xFF1DB954),
+          height: 1.2,
+          letterSpacing: -0.5,
+        ),
+        maxLines: 3,
+        minFontSize: 10,
+        textAlign: TextAlign.left,
+      ),
+    ),
   );
 }
 
@@ -863,10 +1061,9 @@ Widget build(BuildContext context) {
               onDismiss: _dismissUpdateNotification,
             ),
 
-          // 既存のコンテンツ（そのまま）
           Row(
             children: [
-                GestureDetector( // 🆕 追加: 顔写真アイコンにタップイベント
+                GestureDetector(
                   onTap: () {
                     print('👤 アーティストアイコンがタップされました！');
                     _navigateToArtist();
@@ -874,7 +1071,7 @@ Widget build(BuildContext context) {
                   child: _buildProfileIcon(),
                 ),
                 const SizedBox(width: 16),
-                GestureDetector( // 🆕 追加: アーティスト名にタップイベント
+                GestureDetector(
                   onTap: () {
                     print('👤 アーティスト名がタップされました！');
                     _navigateToArtist();
@@ -888,6 +1085,39 @@ Widget build(BuildContext context) {
                       fontFamily: 'Hiragino Sans',
                       letterSpacing: -0.5,
                     ),
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '$_consecutiveDays',
+                        style: const TextStyle(
+                          color: Color(0xFF1DB954),
+                          fontSize: 34,
+                          fontWeight: FontWeight.w900,
+                          fontFamily: 'Hiragino Sans',
+                          height: 1.0,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      const Text(
+                        'day streak',
+                        style: TextStyle(
+                          color: Colors.white60,
+                          fontSize: 11,
+                          fontFamily: 'Hiragino Sans',
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],

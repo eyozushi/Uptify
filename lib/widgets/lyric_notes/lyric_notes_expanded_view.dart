@@ -269,19 +269,12 @@ int _getLineCount(String text) {
   final hasGrandchildren = _notes.any((n) => n.parentId == note.id && n.level == 3);
   final isLevel2Listified = note.level == 2 && (hasGrandchildren || note.isCollapsed == true);
   
-  final displayText = _getEditorWrappedText(note.text);
-  final lineCount = _getLineCount(displayText);
-  final lineHeight = fontSize * 1.6;
-  final totalHeight = lineHeight * lineCount;
-  
   return Padding(
     padding: const EdgeInsets.only(bottom: 4),
     child: GestureDetector(
       onTap: () => _toggleLineCompletion(index),
       behavior: HitTestBehavior.opaque,
-      child: SizedBox(
-        height: totalHeight,
-        child: Row(
+      child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (note.level == 1) ...[
@@ -338,7 +331,7 @@ int _getLineCount(String text) {
             // 🔧 修正：Expanded に変更
             Expanded(
               child: Text(
-                displayText,
+                note.text,
                 style: GoogleFonts.inter(
                   color: textColor,
                   fontSize: fontSize,
@@ -347,14 +340,11 @@ int _getLineCount(String text) {
                 ).copyWith(
                   fontFamilyFallback: const ['Hiragino Sans'],
                 ),
-                softWrap: false,
-                overflow: TextOverflow.visible,
               ),
             ),
           ],
         ),
       ),
-    ),
   );
 }
 
@@ -491,27 +481,13 @@ Expanded(
       : SingleChildScrollView(
           controller: _scrollController,
           padding: const EdgeInsets.all(20),
-          child: ScrollConfiguration(
-            behavior: ScrollConfiguration.of(context).copyWith(
-              physics: const BouncingScrollPhysics(), // 🔧 追加：バウンドを有効化
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(), // 🔧 追加：横スクロールもバウンド
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.of(context).size.width - 40 + 200, // 🔧 追加：最大幅を制限（Editor幅 + 余裕200px）
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (int i = 0; i < _notes.length; i++)
-                      if (_shouldShowLine(i))
-                        _buildLine(i),
-                  ],
-                ),
-              ),
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (int i = 0; i < _notes.length; i++)
+                if (_shouldShowLine(i))
+                  _buildLine(i),
+            ],
           ),
         ),
 ),

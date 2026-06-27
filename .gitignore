@@ -31,3 +31,9 @@ pubspec.lock
 *.DS_Store
 .idea/
 .vscode/
+
+# Firebase - sensitive config files (do not commit to public repo)
+google-services.json
+GoogleService-Info*.plist
+lib/firebase_options.dart
+functions/node_modules/

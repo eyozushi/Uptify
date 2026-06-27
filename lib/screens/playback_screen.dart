@@ -455,7 +455,7 @@ Widget _buildReportIndicator() {
             ),
             const SizedBox(height: 12),
             Text(
-              '$reportNameのデータがありません',
+              'No data for $reportName',
               style: TextStyle(
                 color: Colors.white.withOpacity(0.5),
                 fontSize: 14,

@@ -422,7 +422,7 @@ class RecordGaugeLoadingWidget extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                '読み込み中...',
+                'Loading...',
                 style: TextStyle(
                   color: Colors.white.withOpacity(0.7),
                   fontSize: 14,
@@ -444,7 +444,7 @@ class RecordGaugeErrorWidget extends StatelessWidget {
 
   const RecordGaugeErrorWidget({
     super.key,
-    this.errorMessage = 'データの読み込みに失敗しました',
+    this.errorMessage = 'Failed to load data',
   });
 
   @override

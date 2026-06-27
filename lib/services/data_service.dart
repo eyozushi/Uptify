@@ -1,6 +1,7 @@
 // services/data_service.dart - 理想像画像保存機能追加版
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import '../models/task_item.dart';
@@ -309,10 +310,10 @@ class DataService {
   // デフォルトユーザーデータ
   Map<String, dynamic> _getDefaultUserData() {
     return {
-      'idealSelf': '理想の自分',
+      'idealSelf': 'My Ideal Self',
       'artistName': 'You',
-      'todayLyrics': '今日という日を大切に生きよう\n一歩ずつ理想の自分に近づいていく\n昨日の自分を超えていこう\n今この瞬間を輝かせよう',
-      'aboutArtist': 'あなたの人生という音楽の主人公。毎日新しい楽曲を作り続ける唯一無二のアーティスト。',
+      'todayLyrics': 'Live today with intention\nStep by step, becoming your ideal self\nSurpass who you were yesterday\nMake this very moment shine',
+      'aboutArtist': 'The protagonist of the music that is your life. A one-of-a-kind artist who keeps creating new songs every day.',
       'albumImagePath': '',
       'tasks': getDefaultTasks().map((task) => task.toJson()).toList(),
       'onboardingCompleted': false,
@@ -323,26 +324,26 @@ class DataService {
   List<TaskItem> getDefaultTasks() {
     return [
       TaskItem(
-        title: '理想の自分を意識する',
-        description: '今日一日、理想の自分でいることを意識して行動する',
+        title: 'Be Your Ideal Self',
+        description: 'Act with awareness of your ideal self throughout the day',
         color: const Color(0xFF1DB954),
         duration: 3, // 3分
       ),
       TaskItem(
-        title: '成長のための行動をする',
-        description: '理想に近づくための具体的な行動を1つ実行する',
+        title: 'Take One Step Forward',
+        description: 'Do one concrete action that brings you closer to your ideal self',
         color: const Color(0xFF8B5CF6),
         duration: 3, // 3分
       ),
       TaskItem(
-        title: '振り返りと感謝',
-        description: '今日の成長を振り返り、感謝の気持ちを持つ',
+        title: 'Reflect & Be Grateful',
+        description: "Look back on today's growth and embrace gratitude",
         color: const Color(0xFFEF4444),
         duration: 3, // 3分
       ),
       TaskItem(
-        title: '明日への準備',
-        description: '明日の理想の自分に向けて準備をする',
+        title: 'Prepare for Tomorrow',
+        description: 'Get ready for the version of yourself you want to be tomorrow',
         color: const Color(0xFF06B6D4),
         duration: 3, // 3分
       ),
@@ -545,8 +546,12 @@ class DataService {
   
   /// アプリバージョンを取得
   Future<String> getAppVersion() async {
-    // 後でpackage_info_plusで実装予定
-    return 'v1.0.0';  // 暫定値
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return 'v${info.version}';
+    } catch (_) {
+      return 'v1.3.0';
+    }
   }
   
   /// プライバシーポリシーURLを取得

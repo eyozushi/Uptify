@@ -1,6 +1,38 @@
-// models/task_item.dart - typo修正版
+// models/task_item.dart - trigger機能対応版
 import 'package:flutter/material.dart';
-import 'lyric_note_item.dart'; 
+import 'lyric_note_item.dart';
+
+class TriggerItem {
+  final String name;
+  final String emoji;
+  final TimeOfDay time;
+
+  const TriggerItem({
+    required this.name,
+    required this.emoji,
+    required this.time,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'name': name,
+      'emoji': emoji,
+      'hour': time.hour,
+      'minute': time.minute,
+    };
+  }
+
+  factory TriggerItem.fromJson(Map<String, dynamic> json) {
+    return TriggerItem(
+      name: json['name'] ?? '',
+      emoji: json['emoji'] ?? '⚡',
+      time: TimeOfDay(
+        hour: json['hour'] ?? 8,
+        minute: json['minute'] ?? 0,
+      ),
+    );
+  }
+}
 
 class TaskItem {
   final String title;
@@ -14,6 +46,7 @@ class TaskItem {
   final String id;
   final List<LyricNoteItem>? lyricNotes;
   final String? assistUrl;
+  final TriggerItem? trigger;
 
   TaskItem({
     required this.title,
@@ -26,6 +59,7 @@ class TaskItem {
     String? id,
     this.assistUrl,
     this.lyricNotes,
+    this.trigger,
   }) : id = id ?? 'task_${DateTime.now().millisecondsSinceEpoch}_${title.hashCode}';
 
   // 🔧 修正：typoを修正
@@ -41,6 +75,7 @@ class TaskItem {
       'id': id,
       'assistUrl': assistUrl,
       'lyricNotes': lyricNotes?.map((note) => note.toJson()).toList(),  // 🔧 修正：lyricNote → lyricNotes
+      'trigger': trigger?.toJson(),
     };
   }
 
@@ -66,6 +101,9 @@ class TaskItem {
               .map((noteJson) => LyricNoteItem.fromJson(noteJson))
               .toList()
           : _migrateLegacyLyricNote(json['lyricNote']),
+      trigger: json['trigger'] != null
+          ? TriggerItem.fromJson(json['trigger'])
+          : null,
     );
   }
 
@@ -96,6 +134,8 @@ class TaskItem {
     bool clearLyricNotes = false,
     String? assistUrl,
     bool clearAssistUrl = false,
+    TriggerItem? trigger,
+    bool clearTrigger = false,
   }) {
     return TaskItem(
       id: id ?? this.id,
@@ -108,6 +148,7 @@ class TaskItem {
       lastCompletedAt: lastCompletedAt ?? this.lastCompletedAt,
       lyricNotes: clearLyricNotes ? null : (lyricNotes ?? this.lyricNotes),
       assistUrl: clearAssistUrl ? null : (assistUrl ?? this.assistUrl),
+      trigger: clearTrigger ? null : (trigger ?? this.trigger),
     );
   }
 

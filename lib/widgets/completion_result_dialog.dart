@@ -38,7 +38,7 @@ class CompletionResultDialog extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             Text(
-              allCompleted ? '素晴らしい！' : '記録完了',
+              allCompleted ? 'Incredible!' : 'Logged',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 24,
@@ -50,7 +50,7 @@ class CompletionResultDialog extends StatelessWidget {
             const SizedBox(height: 16),
             if (allCompleted) ...[
               Text(
-                '全てのタスクの達成を記録しました！',
+                'All tasks have been recorded as complete!',
                 style: TextStyle(
                   color: Colors.white.withOpacity(0.8),
                   fontSize: 16,
@@ -69,7 +69,7 @@ class CompletionResultDialog extends StatelessWidget {
                 child: Column(
                   children: [
                     Text(
-                      '今日の達成回数',
+                      "Today's Completions",
                       style: const TextStyle(
                         color: Color(0xFF1DB954),
                         fontSize: 14,
@@ -102,7 +102,7 @@ class CompletionResultDialog extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
-                                '$count回',
+                                '${count}x',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 12,
@@ -119,7 +119,7 @@ class CompletionResultDialog extends StatelessWidget {
               ),
             ] else ...[
               Text(
-                'また次回頑張りましょう！',
+                'Keep it up next time!',
                 style: TextStyle(
                   color: Colors.white.withOpacity(0.8),
                   fontSize: 16,
@@ -139,7 +139,7 @@ class CompletionResultDialog extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Text(
-                  '閉じる',
+                  'Close',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 16,

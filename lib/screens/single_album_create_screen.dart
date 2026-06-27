@@ -291,7 +291,7 @@ Color _accentColor = Colors.black;
     }
 
     if (!hasValidTask) {
-      _showMessage('少なくとも1つのタスクに名前を入力してください', isSuccess: false);
+      _showMessage('Please enter a name for at least one task', isSuccess: false);
       return;
     }
 

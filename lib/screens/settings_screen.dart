@@ -1,4 +1,4 @@
-// settings_screen.dart - onCloseとonSaveコールバック対応完全版
+// settings_screen.dart - trigger機能対応版
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../models/task_item.dart';
 import '../models/single_album.dart';
 import '../services/data_service.dart';
+import '../services/notification_service.dart';
 import 'package:flutter/services.dart';
 import 'package:palette_generator/palette_generator.dart';
 
@@ -44,19 +45,35 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final DataService _dataService = DataService();
+  final NotificationService _notificationService = NotificationService();
 
-  // 🆕 新規追加：背景色用のフィールド
+  // 背景色用のフィールド
   Color _dominantColor = Colors.black;
 Color _accentColor = Colors.black;
   bool _isExtractingColors = false;
-  
+
   late TextEditingController _idealSelfController;
-  
+
   List<TaskItem> _tasks = [];
   List<TextEditingController> _taskTitleControllers = [];
-
   List<TextEditingController> _taskUrlControllers = [];
+  List<TriggerItem?> _taskTriggers = [];
   bool _isLoading = false;
+
+  // トリガープリセット
+  static const _triggerPresets = [
+    ('Wake Up', '☀️'),
+    ('Brush Teeth (Morning)', '🪥'),
+    ('Breakfast', '🍳'),
+    ('Leave for Work', '🚶'),
+    ('Arrive at Work', '🏢'),
+    ('Lunch', '🍱'),
+    ('Get Home', '🏠'),
+    ('Dinner', '🍽️'),
+    ('Shower', '🚿'),
+    ('Brush Teeth (Night)', '🦷'),
+    ('Custom', '✏️'),
+  ];
   
   // 画像関連の変数
   File? _albumImage;
@@ -74,11 +91,11 @@ void initState() {
   _imageBytes = widget.albumCoverImage;
   
   _initializeTasks();
-  
-  // 🔧 修正：タスクコントローラーの初期化（descriptionを削除）
+
   for (int i = 0; i < _tasks.length; i++) {
     _taskTitleControllers.add(TextEditingController(text: _tasks[i].title));
     _taskUrlControllers.add(TextEditingController(text: _tasks[i].assistUrl ?? ''));
+    _taskTriggers.add(_tasks[i].trigger);
   }
   
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,6 +118,7 @@ void initState() {
         duration: task.duration,
         assistUrl: task.assistUrl,
         lyricNotes: task.lyricNotes, // 🔧 追加：既存のLyric Noteを保持
+        trigger: task.trigger,
       ));
     }
   } else {
@@ -115,9 +133,10 @@ void initState() {
         duration: task.duration,
         assistUrl: task.assistUrl,
         lyricNotes: task.lyricNotes, // 🔧 追加：既存のLyric Noteを保持
+        trigger: task.trigger,
       ));
     }
-    
+
     final defaultTasks = _dataService.getDefaultTasks();
     for (int i = _tasks.length; i < 4; i++) {
       final defaultTask = defaultTasks[i];
@@ -175,7 +194,7 @@ void dispose() {
         _showMessage('Photo selection cancelled', isSuccess: false);
       }
     } catch (e) {
-      _showMessage('写真の選択に失敗しました: $e', isSuccess: false);
+      _showMessage('Failed to select photo: $e', isSuccess: false);
     }
   }
 
@@ -254,9 +273,11 @@ void dispose() {
               color: Colors.white,
             ),
             const SizedBox(width: 12),
-            Text(
-              message,
-              style: const TextStyle(fontFamily: 'Hiragino Sans'),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(fontFamily: 'Hiragino Sans'),
+              ),
             ),
           ],
         ),
@@ -269,6 +290,63 @@ void dispose() {
     );
   }
 
+  // 全アルバムを横断してトリガー時間の重複をチェック
+  // 重複があればエラーメッセージを返す。なければnull
+  Future<String?> _checkTriggerTimeConflicts() async {
+    // 現在編集中のタスクのトリガー時間をマップに収集（taskId → time文字列）
+    final Map<String, String> timeToLabel = {}; // "H:MM" → "タスク名"
+
+    for (int i = 0; i < _tasks.length; i++) {
+      final trigger = _taskTriggers.length > i ? _taskTriggers[i] : null;
+      if (trigger == null) continue;
+      final key = '${trigger.time.hour}:${trigger.time.minute}';
+      if (timeToLabel.containsKey(key)) {
+        return 'Trigger time conflict (${trigger.time.hour}:${trigger.time.minute.toString().padLeft(2, '0')}): same time already in use';
+      }
+      timeToLabel[key] = _taskTitleControllers[i].text;
+    }
+
+    // 他のアルバムのトリガーと照合
+    try {
+      final currentAlbumId = widget.isEditingLifeDream ? null : widget.albumId;
+
+      // 他のシングルアルバム
+      final allSingleAlbums = await _dataService.loadSingleAlbums();
+      for (final album in allSingleAlbums) {
+        if (album.id == currentAlbumId) continue; // 編集中は除く
+        for (final task in album.tasks) {
+          if (task.trigger == null) continue;
+          final t = task.trigger!;
+          final key = '${t.time.hour}:${t.time.minute}';
+          if (timeToLabel.containsKey(key)) {
+            return 'Trigger time conflict (${t.time.hour}:${t.time.minute.toString().padLeft(2, '0')}): ${timeToLabel[key]} and ${album.albumName} / ${task.title}';
+          }
+        }
+      }
+
+      // ドリームアルバムのタスク（編集中でなければ照合）
+      if (!widget.isEditingLifeDream) {
+        final userData = await _dataService.loadUserData();
+        final dreamTasks = userData['tasks'];
+        if (dreamTasks is List) {
+          for (final taskJson in dreamTasks) {
+            final task = taskJson is TaskItem ? taskJson : TaskItem.fromJson(taskJson as Map<String, dynamic>);
+            if (task.trigger == null) continue;
+            final t = task.trigger!;
+            final key = '${t.time.hour}:${t.time.minute}';
+            if (timeToLabel.containsKey(key)) {
+              return 'Trigger time conflict (${t.time.hour}:${t.time.minute.toString().padLeft(2, '0')}): ${timeToLabel[key]} and Dream Album / ${task.title}';
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // チェック失敗時は通過させる
+    }
+
+    return null;
+  }
+
   Future<void> _saveSettings() async {
   setState(() {
     _isLoading = true;
@@ -277,19 +355,48 @@ void dispose() {
   try {
     // タスクデータを更新
     for (int i = 0; i < _tasks.length; i++) {
+      final newTrigger = i < _taskTriggers.length ? _taskTriggers[i] : null;
       _tasks[i] = TaskItem(
-        id: _tasks[i].id, // 🔧 追加：既存のIDを保持
-        title: _taskTitleControllers[i].text.trim().isEmpty 
-            ? 'Task ${i + 1}' 
+        id: _tasks[i].id,
+        title: _taskTitleControllers[i].text.trim().isEmpty
+            ? 'Task ${i + 1}'
             : _taskTitleControllers[i].text,
         description: '',
         color: const Color(0xFF1DB954),
         duration: _tasks[i].duration,
-        assistUrl: _taskUrlControllers[i].text.trim().isEmpty 
-            ? null 
+        assistUrl: _taskUrlControllers[i].text.trim().isEmpty
+            ? null
             : _taskUrlControllers[i].text.trim(),
-        lyricNotes: _tasks[i].lyricNotes, // 🔧 追加：既存のLyric Noteを保持
+        lyricNotes: _tasks[i].lyricNotes,
+        trigger: newTrigger,
       );
+    }
+
+    // 同じ時間のトリガー重複チェック
+    final conflictMsg = await _checkTriggerTimeConflicts();
+    if (conflictMsg != null) {
+      setState(() { _isLoading = false; });
+      if (mounted) _showMessage(conflictMsg, isSuccess: false);
+      return;
+    }
+
+    // トリガー通知をスケジュール
+    final scheduleAlbumId = widget.isEditingLifeDream ? null : widget.albumId;
+    for (int i = 0; i < _tasks.length; i++) {
+      final trigger = _tasks[i].trigger;
+      if (trigger != null) {
+        await _notificationService.scheduleTriggerNotification(
+          taskId: _tasks[i].id,
+          taskTitle: _tasks[i].title,
+          triggerName: trigger.name,
+          emoji: trigger.emoji,
+          time: trigger.time,
+          taskIndex: i,
+          albumId: scheduleAlbumId,
+        );
+      } else {
+        await _notificationService.cancelTriggerNotification(_tasks[i].id);
+      }
     }
 
     // 🔧 修正：シングルアルバムとドリームアルバムで保存先を分岐
@@ -826,6 +933,11 @@ Widget build(BuildContext context) {
         // 🔧 修正：再生時間（統一スタイル）
         _buildSimpleTimeSelection(index),
         
+        const SizedBox(height: 16),
+
+        // トリガー設定
+        _buildTriggerSection(index),
+
         // 区切り線
         if (index < _tasks.length - 1)
           Padding(
@@ -931,7 +1043,7 @@ Widget _buildSimpleTaskUrlField({
                 setState(() {
                   controller.clear();
                 });
-                _showMessage('URLをクリアしました', isSuccess: true);
+                _showMessage('URL cleared', isSuccess: true);
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1048,15 +1160,7 @@ Widget _buildSimpleTimeSelection(int index) {
     child: GestureDetector(
       onTap: () {
         setState(() {
-          _tasks[taskIndex] = TaskItem(
-            id: _tasks[taskIndex].id, // 🔧 追加：既存のIDを保持
-            title: _tasks[taskIndex].title,
-            description: _tasks[taskIndex].description,
-            color: taskColor,
-            duration: duration,
-            assistUrl: _tasks[taskIndex].assistUrl,
-            lyricNotes: _tasks[taskIndex].lyricNotes, // 🔧 追加：既存のLyric Noteを保持
-          );
+          _tasks[taskIndex] = _tasks[taskIndex].copyWith(duration: duration);
         });
       },
       child: Container(
@@ -1078,6 +1182,442 @@ Widget _buildSimpleTimeSelection(int index) {
       ),
     ),
   );
+}
+
+Widget _buildTriggerSection(int index) {
+  final trigger = index < _taskTriggers.length ? _taskTriggers[index] : null;
+  final isEnabled = trigger != null;
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      // ヘッダー行 (ラベル + トグル)
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text(
+            'Trigger',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              fontFamily: 'Hiragino Sans',
+            ),
+          ),
+          Switch(
+            value: isEnabled,
+            onChanged: (_) {
+              setState(() {
+                if (isEnabled) {
+                  _taskTriggers[index] = null;
+                } else {
+                  _taskTriggers[index] = TriggerItem(
+                    name: 'Wake Up',
+                    emoji: '☀️',
+                    time: const TimeOfDay(hour: 7, minute: 0),
+                  );
+                }
+              });
+            },
+            activeColor: const Color(0xFF1DB954),
+            activeTrackColor: const Color(0xFF1DB954).withOpacity(0.35),
+            inactiveThumbColor: Colors.white60,
+            inactiveTrackColor: Colors.white12,
+          ),
+        ],
+      ),
+
+      if (isEnabled) ...[
+        const SizedBox(height: 12),
+
+        // トリガー名ピッカー
+        const Text(
+          'Trigger name',
+          style: TextStyle(
+            color: Colors.white70,
+            fontSize: 12,
+            fontFamily: 'Hiragino Sans',
+          ),
+        ),
+        const SizedBox(height: 6),
+        GestureDetector(
+          onTap: () => _showTriggerNamePicker(index),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.3),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  trigger.emoji,
+                  style: const TextStyle(fontSize: 18),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    trigger.name,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontFamily: 'Hiragino Sans',
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.expand_more,
+                  color: Colors.white.withOpacity(0.5),
+                  size: 20,
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 10),
+
+        // 通知時間
+        const Text(
+          'Notification time',
+          style: TextStyle(
+            color: Colors.white70,
+            fontSize: 12,
+            fontFamily: 'Hiragino Sans',
+          ),
+        ),
+        const SizedBox(height: 6),
+        GestureDetector(
+          onTap: () => _showTimePicker(index),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.3),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.access_time,
+                  color: Color(0xFF1DB954),
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  '${trigger.time.hour.toString().padLeft(2, '0')}:${trigger.time.minute.toString().padLeft(2, '0')}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontFamily: 'Hiragino Sans',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
+Future<void> _showTriggerNamePicker(int index) async {
+  final trigger = _taskTriggers[index];
+  if (trigger == null) return;
+
+  final customController = TextEditingController(
+    text: _triggerPresets.any((p) => p.$1 == trigger.name) ? '' : trigger.name,
+  );
+
+  await showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.black,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setModalState) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.85,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 12),
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Select Trigger',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'Hiragino Sans',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: _triggerPresets.map((preset) {
+                    final isCustom = preset.$1 == 'Custom';
+                    return ListTile(
+                      leading: Text(preset.$2, style: const TextStyle(fontSize: 22)),
+                      title: Text(
+                        preset.$1,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'Hiragino Sans',
+                        ),
+                      ),
+                      trailing: trigger.name == preset.$1
+                          ? const Icon(Icons.check, color: Color(0xFF1DB954))
+                          : null,
+                      onTap: () {
+                        if (isCustom) {
+                          Navigator.pop(ctx);
+                          _showCustomTriggerDialog(index);
+                        } else {
+                          setState(() {
+                            _taskTriggers[index] = TriggerItem(
+                              name: preset.$1,
+                              emoji: preset.$2,
+                              time: trigger.time,
+                            );
+                          });
+                          Navigator.pop(ctx);
+                        }
+                      },
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+static const _customTriggerEmojis = [
+  '⚡','🌅','☀️','🌙','🌟','✨','🔥','💫',
+  '💪','🏃','🧘','🏋️','🚴','🤸','🏊','🧗',
+  '🍳','🥗','🍱','🍽️','☕','🧃','🍵','🥤',
+  '🪥','🦷','🚿','🛁','💊','🧴','🪒','🛌',
+  '📚','✍️','💻','📱','🎵','🎸','🎨','🎯',
+  '🚶','🏢','🏠','🚗','🚌','✈️','🧹','🗂️',
+  '📝','💡','🔔','⏰','🗓️','💰','❤️','🤝',
+];
+
+Future<void> _showCustomTriggerDialog(int index) async {
+  final trigger = _taskTriggers[index];
+  if (trigger == null) return;
+
+  final nameController = TextEditingController(
+    text: _triggerPresets.any((p) => p.$1 == trigger.name) ? '' : trigger.name,
+  );
+  String selectedEmoji = trigger.emoji;
+
+  await showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setModalState) {
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(ctx).viewInsets.bottom,
+          ),
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Color(0xFF1A1A2E),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  // ハンドル
+                  Container(
+                    width: 40, height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  // タイトル + 選択済み絵文字
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Row(
+                      children: [
+                        // 選択中の絵文字（大）
+                        Container(
+                          width: 56, height: 56,
+                          decoration: BoxDecoration(
+                            color: Colors.white10,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            selectedEmoji,
+                            style: const TextStyle(fontSize: 32),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        // 名前フィールド
+                        Expanded(
+                          child: TextField(
+                            controller: nameController,
+                            autofocus: true,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontFamily: 'Hiragino Sans',
+                            ),
+                            decoration: InputDecoration(
+                              hintText: 'Trigger name',
+                              hintStyle: const TextStyle(color: Colors.white38),
+                              filled: true,
+                              fillColor: Colors.white10,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 14,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  // 絵文字グリッド
+                  SizedBox(
+                    height: 220,
+                    child: GridView.builder(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 8,
+                        mainAxisSpacing: 4,
+                        crossAxisSpacing: 4,
+                      ),
+                      itemCount: _customTriggerEmojis.length,
+                      itemBuilder: (_, i) {
+                        final emoji = _customTriggerEmojis[i];
+                        final isSelected = emoji == selectedEmoji;
+                        return GestureDetector(
+                          onTap: () => setModalState(() => selectedEmoji = emoji),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0xFF1DB954).withOpacity(0.25)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                              border: isSelected
+                                  ? Border.all(
+                                      color: const Color(0xFF1DB954),
+                                      width: 1.5,
+                                    )
+                                  : null,
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  // 保存ボタン
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: GestureDetector(
+                        onTap: () {
+                          final name = nameController.text.trim();
+                          if (name.isNotEmpty) {
+                            setState(() {
+                              _taskTriggers[index] = TriggerItem(
+                                name: name,
+                                emoji: selectedEmoji,
+                                time: trigger.time,
+                              );
+                            });
+                          }
+                          Navigator.pop(ctx);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1DB954),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'Save',
+                            style: TextStyle(
+                              color: Colors.black,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              fontFamily: 'Hiragino Sans',
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+Future<void> _showTimePicker(int index) async {
+  final trigger = _taskTriggers[index];
+  if (trigger == null) return;
+
+  final picked = await showTimePicker(
+    context: context,
+    initialTime: trigger.time,
+    builder: (context, child) => Theme(
+      data: ThemeData.dark().copyWith(
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF1DB954),
+          onSurface: Colors.white,
+        ),
+      ),
+      child: child!,
+    ),
+  );
+
+  if (picked != null) {
+    setState(() {
+      _taskTriggers[index] = TriggerItem(
+        name: trigger.name,
+        emoji: trigger.emoji,
+        time: picked,
+      );
+    });
+  }
 }
 
   Widget _buildSettingField({
@@ -1225,12 +1765,15 @@ void _onReorderTasks(int oldIndex, int newIndex) {
     
     final task = _tasks.removeAt(oldIndex);
     _tasks.insert(newIndex, task);
-    
+
     final titleController = _taskTitleControllers.removeAt(oldIndex);
     _taskTitleControllers.insert(newIndex, titleController);
-    
+
     final urlController = _taskUrlControllers.removeAt(oldIndex);
     _taskUrlControllers.insert(newIndex, urlController);
+
+    final trigger = _taskTriggers.removeAt(oldIndex);
+    _taskTriggers.insert(newIndex, trigger);
   });
 }
 
@@ -1416,7 +1959,7 @@ void _deleteAlbum() async {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      '\"${_idealSelfController.text}\"を削除しました',
+                      '"${_idealSelfController.text}" was deleted',
                       style: const TextStyle(fontFamily: 'Hiragino Sans'),
                     ),
                   ),
@@ -1442,7 +1985,7 @@ void _deleteAlbum() async {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('削除に失敗しました'),
+              content: Text('Failed to delete'),
               backgroundColor: Colors.red,
             ),
           );

@@ -1,5 +1,6 @@
 // services/audio_service.dart - 安全な音声再生版
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 
 class AudioService {
   static final AudioService _instance = AudioService._internal();
@@ -18,7 +19,25 @@ class AudioService {
 
   // 初期化時に音声ファイルの存在確認
   Future<void> initialize() async {
+    await _configureAudioSession();
     await _checkAudioFiles();
+  }
+
+  // 他アプリの音声を止めないよう audio session を設定
+  Future<void> _configureAudioSession() async {
+    try {
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await AudioPlayer.global.setAudioContext(AudioContext(
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playback,
+            options: [AVAudioSessionOptions.mixWithOthers],
+          ),
+        ));
+      }
+      print('✅ Audio session 設定完了（他アプリの音声を維持）');
+    } catch (e) {
+      print('⚠️ Audio session 設定エラー: $e');
+    }
   }
 
   // 🔧 追加: 音声ファイルの存在確認

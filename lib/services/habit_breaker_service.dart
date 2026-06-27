@@ -284,28 +284,22 @@ class HabitBreakerService {
       
       final delay = notificationTime.difference(now);
       
-      // 通知をスケジュール
-      await _notificationService.scheduleDelayedNotification(
+      // 毎日同じ時刻に繰り返す通知をスケジュール
+      await _notificationService.scheduleDailyNotification(
         id: _bedtimeNotificationId,
         title: 'Bedtime Reminder',
         body: config.bedtimeMessage,
-        delay: delay,
-        payload: 'bedtime_notification',
-        withActions: false,
+        hour: bedtimeHour,
+        minute: bedtimeMinute,
+        payload: 'screen=evening',
       );
-      
-      print('📅 就寝通知を${delay.inMinutes}分後（${notificationTime.hour}:${notificationTime.minute.toString().padLeft(2, '0')}）にスケジュールしました');
-      
-      // 就寝通知送信後に睡眠モードに入るタイマー
-      _bedtimeNotificationTimer = Timer(delay, () async {
+
+      print('📅 就寝通知を毎日 $bedtimeHour:${bedtimeMinute.toString().padLeft(2, '0')} にスケジュールしました');
+
+      // 今日の就寝時刻に睡眠モードに入るタイマー（アプリ起動中のみ）
+      _bedtimeNotificationTimer = Timer(delay, () {
         print('🌙 就寝通知を送信 - 睡眠モードに移行します');
         _enterSleepMode();
-        
-        // 24時間後に再スケジュール
-        final currentConfig = await _dataService.loadNotificationConfig();
-        if (currentConfig.sleepScheduleEnabled) {
-          await _scheduleBedtimeNotification(currentConfig);
-        }
       });
     } catch (e) {
       print('❌ 就寝通知スケジュールエラー: $e');
@@ -333,28 +327,22 @@ class HabitBreakerService {
       
       final delay = notificationTime.difference(now);
       
-      // 通知をスケジュール
-      await _notificationService.scheduleDelayedNotification(
+      // 毎日同じ時刻に繰り返す通知をスケジュール
+      await _notificationService.scheduleDailyNotification(
         id: _wakeUpNotificationId,
         title: 'Good Morning!',
         body: config.wakeUpMessage,
-        delay: delay,
-        payload: 'wakeup_notification',
-        withActions: false,
+        hour: config.wakeUp24Hour,
+        minute: config.wakeUpMinute,
+        payload: 'screen=morning',
       );
-      
-      print('📅 起床通知を${delay.inMinutes}分後（${notificationTime.hour}:${notificationTime.minute.toString().padLeft(2, '0')}）にスケジュールしました');
-      
-      // 起床通知送信後に睡眠モードを終了するタイマー
-      _wakeUpNotificationTimer = Timer(delay, () async {
+
+      print('📅 起床通知を毎日 ${config.wakeUp24Hour}:${config.wakeUpMinute.toString().padLeft(2, '0')} にスケジュールしました');
+
+      // 今日の起床時刻に睡眠モードを終了するタイマー（アプリ起動中のみ）
+      _wakeUpNotificationTimer = Timer(delay, () {
         print('☀️ 起床通知を送信 - 睡眠モードを終了します');
         _exitSleepMode();
-        
-        // 24時間後に再スケジュール
-        final currentConfig = await _dataService.loadNotificationConfig();
-        if (currentConfig.sleepScheduleEnabled) {
-          await _scheduleWakeUpNotification(currentConfig);
-        }
       });
     } catch (e) {
       print('❌ 起床通知スケジュールエラー: $e');

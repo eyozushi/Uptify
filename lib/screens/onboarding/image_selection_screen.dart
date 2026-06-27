@@ -103,7 +103,7 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen>
         });
       }
     } catch (e) {
-      _showErrorMessage('写真の選択に失敗しました');
+      _showErrorMessage('Failed to select photo');
     }
   }
 

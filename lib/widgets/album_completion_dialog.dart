@@ -47,7 +47,7 @@ class AlbumCompletionDialog extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              '「$albumName」の全ての時間が終了しました。',
+              'All time for "$albumName" has ended.',
               style: TextStyle(
                 color: Colors.white.withOpacity(0.8),
                 fontSize: 16,
@@ -57,7 +57,7 @@ class AlbumCompletionDialog extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(
-              '全てのタスクを実行できましたか？',
+              'Were you able to complete all tasks?',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 18,
@@ -71,7 +71,7 @@ class AlbumCompletionDialog extends StatelessWidget {
               children: [
                 Expanded(
                   child: _buildButton(
-                    text: 'いいえ',
+                    text: 'No',
                     color: Colors.grey,
                     onTap: onNo,
                   ),
@@ -79,7 +79,7 @@ class AlbumCompletionDialog extends StatelessWidget {
                 const SizedBox(width: 16),
                 Expanded(
                   child: _buildButton(
-                    text: 'はい',
+                    text: 'Yes',
                     color: const Color(0xFF1DB954),
                     onTap: onYes,
                   ),

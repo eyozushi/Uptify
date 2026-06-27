@@ -241,7 +241,7 @@ class _OnboardingProgressIndicatorState extends State<OnboardingProgressIndicato
         ),
         const SizedBox(height: 8),
         Text(
-          '$progressPercentage% 完了',
+          '$progressPercentage% complete',
           style: TextStyle(
             fontSize: 11,
             fontWeight: FontWeight.w500,

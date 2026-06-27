@@ -4,6 +4,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz;
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -28,6 +29,11 @@ class NotificationService {
 static const int bedtimeNotificationId = 9000;
 static const int wakeUpNotificationId = 9001;
 
+  // トリガー通知のID範囲
+  static const int triggerBaseId = 40000;
+  static int triggerNotificationId(String taskId) =>
+      triggerBaseId + taskId.hashCode.abs() % 10000;
+
   // 初期化
 Future<bool> initialize() async {
   if (_isInitialized) return true;
@@ -35,6 +41,7 @@ Future<bool> initialize() async {
   try {
     // タイムゾーンデータベースを初期化
     tz.initializeTimeZones();
+    tz.setLocalLocation(tz.getLocation('Asia/Tokyo'));
     
     // Android設定
     const AndroidInitializationSettings androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -196,14 +203,14 @@ Future<void> _reinitializeWithCallback() async {
 
     try {
       final notificationId = taskTransitionBaseId + currentTaskNumber;
-      final title = '🔄 次のタスクを開始';
-      final body = '「$completedTaskTitle」完了！\n▶️ 「$nextTaskTitle」を再生中... ($currentTaskNumber/$totalTasks)';
+      final title = '🔄 Next Task';
+      final body = '"$completedTaskTitle" done!\n▶️ Now playing "$nextTaskTitle"... ($currentTaskNumber/$totalTasks)';
       
       // 🔧 修正: constを削除し、通常のインスタンスとして作成
       final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'auto_play_transition_channel',
-        '自動再生切り替え通知',
-        channelDescription: '自動再生時のタスク切り替え通知',
+        'Auto-play Task Switch',
+        channelDescription: 'Task switch notifications during auto-play',
         importance: Importance.high,
         priority: Priority.high,
         showWhen: true,
@@ -260,32 +267,32 @@ Future<void> _reinitializeWithCallback() async {
 
     try {
       final notificationId = albumCompletionBaseId;
-      final title = '🎉 アルバム完了！';
-      final body = '「$albumName」のすべてのタスク($totalTasks個)が完了しました！\n⏱️ 総時間: ${totalDurationMinutes}分\n\nタスクを実行できましたか？';
+      final title = '🎉 Album Complete!';
+      final body = 'All $totalTasks tasks in "$albumName" are done!\n⏱️ Total time: ${totalDurationMinutes} min\n\nWere you able to complete them?';
       
       // 🔧 修正: constを削除し、アクションを動的に作成
       final androidActions = <AndroidNotificationAction>[
         AndroidNotificationAction(
           'album_completion_all_success',
-          '✅ 全て達成しました',
+          '✅ All done!',
           showsUserInterface: true,
         ),
         AndroidNotificationAction(
           'album_completion_partial_success',
-          '🔶 一部達成しました',
+          '🔶 Partially done',
           showsUserInterface: true,
         ),
         AndroidNotificationAction(
           'album_completion_retry',
-          '🔄 再度チャレンジ',
+          '🔄 Try again',
           showsUserInterface: true,
         ),
       ];
       
       final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'auto_play_completion_channel',
-        '自動再生完了通知',
-        channelDescription: 'アルバム自動再生完了時の通知',
+        'Auto-play Complete',
+        channelDescription: 'Notification when album auto-play finishes',
         importance: Importance.max,
         priority: Priority.high,
         showWhen: true,
@@ -357,13 +364,13 @@ Future<NotificationAppLaunchDetails?> getNotificationAppLaunchDetails() async {
     try {
       final notificationId = progressUpdateBaseId + currentTaskNumber;
       final progressPercentage = ((currentTaskNumber / totalTasks) * 100).round();
-      final title = '📈 進捗更新 ($progressPercentage%)';
-      final body = '「$currentTaskTitle」実行中...\n🎯 $currentTaskNumber/$totalTasks タスク完了\n⏱️ 経過時間: ${elapsedMinutes}分';
+      final title = '📈 Progress Update ($progressPercentage%)';
+      final body = '"$currentTaskTitle" in progress...\n🎯 $currentTaskNumber/$totalTasks tasks done\n⏱️ Elapsed: ${elapsedMinutes} min';
       
       final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'auto_play_progress_channel',
-        '自動再生進捗通知',
-        channelDescription: '自動再生中の進捗更新通知',
+        'Auto-play Progress',
+        channelDescription: 'Progress updates during auto-play',
         importance: Importance.low,
         priority: Priority.low,
         showWhen: true,
@@ -420,13 +427,13 @@ Future<NotificationAppLaunchDetails?> getNotificationAppLaunchDetails() async {
 
     try {
       final notificationId = motivationalBaseId + DateTime.now().millisecond % 1000;
-      final title = '💪 がんばっていますね！';
-      final body = '$message\n\n🎯 $currentTaskNumber/$totalTasks タスク完了\n「$albumName」もうすぐゴールです！';
+      final title = '💪 You\'re crushing it!';
+      final body = '$message\n\n🎯 $currentTaskNumber/$totalTasks tasks done\n"$albumName" — almost there!';
       
       final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'auto_play_motivation_channel',
-        '自動再生励まし通知',
-        channelDescription: '自動再生中の励まし・モチベーション通知',
+        'Auto-play Motivation',
+        channelDescription: 'Motivational messages during auto-play',
         importance: Importance.defaultImportance,
         priority: Priority.defaultPriority,
         showWhen: true,
@@ -482,8 +489,8 @@ Future<NotificationAppLaunchDetails?> getNotificationAppLaunchDetails() async {
 
     const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       'habit_breaker_channel',
-      '習慣改善通知',
-      channelDescription: 'SNS中毒抑制のための通知',
+      'Habit Improvement',
+      channelDescription: 'Periodic notifications to support habit building',
       importance: Importance.high,
       priority: Priority.high,
       showWhen: true,
@@ -531,20 +538,20 @@ Future<NotificationAppLaunchDetails?> getNotificationAppLaunchDetails() async {
     final defaultActions = <AndroidNotificationAction>[
       AndroidNotificationAction(
         'action_yes',
-        '✅ はい',
+        '✅ Yes',
         showsUserInterface: true,
       ),
       AndroidNotificationAction(
         'action_no',
-        '❌ いいえ',
+        '❌ No',
         showsUserInterface: true,
       ),
     ];
 
     final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       'task_completion_channel',
-      'タスク完了通知',
-      channelDescription: 'タスク完了時の達成確認通知',
+      'Task Completion',
+      channelDescription: 'Achievement confirmation when a task is completed',
       importance: Importance.high,
       priority: Priority.high,
       showWhen: true,
@@ -597,31 +604,31 @@ Future<void> showTaskCompletionNotification({
     // 🆕 少し待機してからキャンセルが完了するのを確保
     await Future.delayed(const Duration(milliseconds: 100));
     
-    final title = 'タスク再生完了！';
-    final body = '「$taskTitle」を再生しました。このタスクはできましたか？';
+    final title = 'Task Playback Complete!';
+    final body = '"$taskTitle" was played. Did you complete this task?';
     
     final taskActions = <AndroidNotificationAction>[
       AndroidNotificationAction(
         'task_completion_yes',
-        '✅ 達成しました',
+        '✅ Done it!',
         showsUserInterface: true,
       ),
       AndroidNotificationAction(
         'task_completion_no',
-        '❌ 未達成',
+        '❌ Not yet',
         showsUserInterface: true,
       ),
       AndroidNotificationAction(
         'task_completion_open',
-        '📱 アプリを開く',
+        '📱 Open App',
         showsUserInterface: true,
       ),
     ];
     
     final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       'task_completion_channel',
-      'タスク完了通知',
-      channelDescription: 'タスク完了時の達成確認通知',
+      'Task Completion',
+      channelDescription: 'Achievement confirmation when a task is completed',
       importance: Importance.max,
       priority: Priority.high,
       showWhen: true,
@@ -684,12 +691,12 @@ Future<void> showTaskCompletionNotification({
       actions = [
         AndroidNotificationAction(
           'task_completion_yes',
-          '✅ 達成しました',
+          '✅ Done it!',
           showsUserInterface: true,
         ),
         AndroidNotificationAction(
           'task_completion_no',
-          '❌ 未達成',
+          '❌ Not yet',
           showsUserInterface: true,
         ),
       ];
@@ -697,8 +704,8 @@ Future<void> showTaskCompletionNotification({
 
     final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       withActions ? 'task_completion_channel' : 'habit_breaker_channel',
-      withActions ? 'タスク完了通知' : '習慣改善通知',
-      channelDescription: withActions ? 'タスク完了時の達成確認通知' : 'SNS中毒抑制のための通知',
+      withActions ? 'Task Completion' : 'Habit Improvement',
+      channelDescription: withActions ? 'Achievement confirmation when a task is completed' : 'Periodic notifications to support habit building',
       importance: Importance.high,
       priority: Priority.high,
       showWhen: true,
@@ -733,6 +740,66 @@ Future<void> showTaskCompletionNotification({
       print('✅ 遅延通知スケジュール成功: ${delay.inMinutes}分後');
     } catch (e) {
       print('❌ 遅延通知スケジュールエラー: $e');
+    }
+  }
+
+  // 毎日同じ時刻に繰り返す通知をスケジュール（アプリ未起動でも継続）
+  Future<void> scheduleDailyNotification({
+    required int id,
+    required String title,
+    required String body,
+    required int hour,
+    required int minute,
+    String? payload,
+  }) async {
+    if (!_isInitialized) {
+      print('❌ NotificationServiceが初期化されていません');
+      return;
+    }
+
+    await cancelNotification(id);
+
+    const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+
+    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+      'habit_breaker_channel',
+      'Habit Improvement',
+      channelDescription: 'Periodic notifications to support habit building',
+      importance: Importance.high,
+      priority: Priority.high,
+    );
+
+    const NotificationDetails notificationDetails = NotificationDetails(
+      android: androidDetails,
+      iOS: iosDetails,
+    );
+
+    try {
+      final now = tz.TZDateTime.now(tz.local);
+      var scheduledDate = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
+      if (scheduledDate.isBefore(now)) {
+        scheduledDate = scheduledDate.add(const Duration(days: 1));
+      }
+
+      await _notifications.zonedSchedule(
+        id,
+        title,
+        body,
+        scheduledDate,
+        notificationDetails,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+        matchDateTimeComponents: DateTimeComponents.time,
+        payload: payload,
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      );
+
+      print('✅ 毎日定期通知スケジュール成功: $hour:${minute.toString().padLeft(2, '0')}');
+    } catch (e) {
+      print('❌ 毎日定期通知スケジュールエラー: $e');
     }
   }
 
@@ -841,24 +908,24 @@ Future<void> testSleepScheduleNotifications() async {
     // 習慣改善通知チャンネル
     const AndroidNotificationChannel habitChannel = AndroidNotificationChannel(
       'habit_breaker_channel',
-      '習慣改善通知',
-      description: 'SNS中毒抑制のための定期通知',
+      'Habit Improvement',
+      description: 'Periodic notifications to support habit building',
       importance: Importance.high,
     );
 
     // タスク完了通知チャンネル
     const AndroidNotificationChannel taskChannel = AndroidNotificationChannel(
       'task_completion_channel',
-      'タスク完了通知',
-      description: 'タスク完了時の達成確認通知',
+      'Task Completion',
+      description: 'Achievement confirmation when a task is completed',
       importance: Importance.high,
     );
 
     // 自動再生切り替え通知チャンネル
     const AndroidNotificationChannel autoPlayTransitionChannel = AndroidNotificationChannel(
       'auto_play_transition_channel',
-      '自動再生切り替え通知',
-      description: '自動再生時のタスク切り替え通知',
+      'Auto-play Task Switch',
+      description: 'Task switch notifications during auto-play',
       importance: Importance.high,
       enableVibration: true,
       playSound: true,
@@ -867,8 +934,8 @@ Future<void> testSleepScheduleNotifications() async {
     // 自動再生完了通知チャンネル
     const AndroidNotificationChannel autoPlayCompletionChannel = AndroidNotificationChannel(
       'auto_play_completion_channel',
-      '自動再生完了通知',
-      description: 'アルバム自動再生完了時の通知',
+      'Auto-play Complete',
+      description: 'Notification when album auto-play finishes',
       importance: Importance.max,
       enableVibration: true,
       playSound: true,
@@ -877,8 +944,8 @@ Future<void> testSleepScheduleNotifications() async {
     // 自動再生進捗通知チャンネル
     const AndroidNotificationChannel autoPlayProgressChannel = AndroidNotificationChannel(
       'auto_play_progress_channel',
-      '自動再生進捗通知',
-      description: '自動再生中の進捗更新通知',
+      'Auto-play Progress',
+      description: 'Progress updates during auto-play',
       importance: Importance.low,
       enableVibration: false,
       playSound: false,
@@ -887,8 +954,8 @@ Future<void> testSleepScheduleNotifications() async {
     // 自動再生励まし通知チャンネル
     const AndroidNotificationChannel autoPlayMotivationChannel = AndroidNotificationChannel(
       'auto_play_motivation_channel',
-      '自動再生励まし通知',
-      description: '自動再生中の励まし・モチベーション通知',
+      'Auto-play Motivation',
+      description: 'Motivational messages during auto-play',
       importance: Importance.defaultImportance,
       enableVibration: true,
       playSound: true,
@@ -914,6 +981,16 @@ Future<void> testSleepScheduleNotifications() async {
       playSound: true,
     );
 
+    // トリガー通知チャンネル
+    const AndroidNotificationChannel triggerChannel = AndroidNotificationChannel(
+      'trigger_channel',
+      'Trigger Notifications',
+      description: 'Notifies you when a task trigger time arrives',
+      importance: Importance.high,
+      enableVibration: true,
+      playSound: true,
+    );
+
     final androidImplementation = _notifications
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
@@ -927,7 +1004,8 @@ Future<void> testSleepScheduleNotifications() async {
       // 🆕 睡眠スケジュール通知チャンネルを作成
       await androidImplementation.createNotificationChannel(bedtimeChannel);
       await androidImplementation.createNotificationChannel(wakeUpChannel);
-      print('✅ 通知チャンネルを作成しました（睡眠スケジュール対応）');
+      await androidImplementation.createNotificationChannel(triggerChannel);
+      print('✅ 通知チャンネルを作成しました（睡眠スケジュール・トリガー対応）');
     }
   } catch (e) {
     print('❌ 通知チャンネル作成エラー: $e');
@@ -1104,6 +1182,89 @@ Future<void> showWakeUpNotification({
   }
 }
 
+/// トリガー通知を毎日スケジュール
+Future<void> scheduleTriggerNotification({
+  required String taskId,
+  required String taskTitle,
+  required String triggerName,
+  required String emoji,
+  required TimeOfDay time,
+  required int taskIndex,
+  String? albumId, // nullの場合はドリームアルバム
+}) async {
+  if (!_isInitialized) {
+    print('❌ NotificationServiceが初期化されていません');
+    return;
+  }
+
+  try {
+    final notificationId = triggerNotificationId(taskId);
+    await cancelNotification(notificationId);
+
+    final now = tz.TZDateTime.now(tz.local);
+    var scheduledDate = tz.TZDateTime(
+      tz.local,
+      now.year,
+      now.month,
+      now.day,
+      time.hour,
+      time.minute,
+    );
+    if (scheduledDate.isBefore(now)) {
+      scheduledDate = scheduledDate.add(const Duration(days: 1));
+    }
+
+    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+      'trigger_channel',
+      'Trigger Notifications',
+      channelDescription: 'Notifies you when a task trigger time arrives',
+      importance: Importance.high,
+      priority: Priority.high,
+      showWhen: true,
+      enableVibration: true,
+      playSound: true,
+    );
+
+    const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+      interruptionLevel: InterruptionLevel.active,
+    );
+
+    const NotificationDetails notificationDetails = NotificationDetails(
+      android: androidDetails,
+      iOS: iosDetails,
+    );
+
+    final albumPart = albumId != null ? '&albumId=${Uri.encodeComponent(albumId)}' : '';
+    final payload = 'type=trigger&taskId=${Uri.encodeComponent(taskId)}&taskIndex=$taskIndex$albumPart';
+
+    await _notifications.zonedSchedule(
+      notificationId,
+      '$emoji $triggerName',
+      'Open when done. → $taskTitle',
+      scheduledDate,
+      notificationDetails,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      matchDateTimeComponents: DateTimeComponents.time,
+      payload: payload,
+    );
+
+    print('✅ トリガー通知スケジュール成功: $triggerName (${time.hour}:${time.minute.toString().padLeft(2, '0')}) ID=$notificationId');
+  } catch (e) {
+    print('❌ トリガー通知スケジュールエラー: $e');
+  }
+}
+
+/// トリガー通知をキャンセル
+Future<void> cancelTriggerNotification(String taskId) async {
+  await cancelNotification(triggerNotificationId(taskId));
+  print('✅ トリガー通知キャンセル: taskId=$taskId');
+}
+
 /// ランダムな就寝メッセージを取得
 String getRandomBedtimeMessage() {
   final messages = [
@@ -1131,5 +1292,106 @@ String getRandomWakeUpMessage() {
   final random = Random();
   return messages[random.nextInt(messages.length)];
 }
+
+// ═══════════════════════════════════════════════
+  // FCM（Firebase Cloud Messaging）
+  // ═══════════════════════════════════════════════
+
+  Future<void> initializeFCM({
+  required Function(Map<String, dynamic> data) onMessageTap,
+}) async {
+  try {
+    final messaging = FirebaseMessaging.instance;
+
+    // iOS通知権限をFirebaseからも要求
+    await messaging.requestPermission(
+      alert: true,
+      badge: true,
+      sound: true,
+    );
+
+    // ★ リスナーを最初に登録（APNsトークン取得より前）
+    // バックグラウンドから通知タップで起動
+    FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+      print('📩 FCM通知タップ（バックグラウンドから）: ${message.data}');
+      onMessageTap(message.data);
+    });
+
+    // フォアグラウンド受信
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      print('📩 FCMフォアグラウンド受信: ${message.data}');
+      _showFCMNotificationLocally(message);
+    });
+
+    // 完全終了状態から通知タップで起動
+    final initialMessage = await messaging.getInitialMessage();
+    if (initialMessage != null) {
+      print('📩 FCM通知タップ（終了状態から）: ${initialMessage.data}');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        Future.delayed(const Duration(milliseconds: 300), () {
+          onMessageTap(initialMessage.data);
+        });
+      });
+    }
+
+    // APNsトークン取得（リスナー登録後に行う）
+    if (Platform.isIOS) {
+      String? apnsToken;
+      for (int i = 0; i < 10; i++) {
+        apnsToken = await messaging.getAPNSToken();
+        if (apnsToken != null) break;
+        await Future.delayed(const Duration(seconds: 1));
+      }
+      if (apnsToken == null) {
+        print('⚠️ APNsトークン取得失敗（リスナーは登録済み）');
+      } else {
+        print('✅ APNsトークン取得完了');
+      }
+    }
+
+    // FCMトークン取得・トピック登録
+    final token = await messaging.getToken();
+    print('📱 FCMトークン: $token');
+    await messaging.subscribeToTopic('all_users');
+    print('✅ FCMトピック登録完了: all_users');
+
+    print('✅ FCM初期化完了');
+  } catch (e) {
+    print('❌ FCM初期化エラー: $e');
+  }
+}
+
+  // FCMメッセージをローカル通知として表示（フォアグラウンド用）
+  Future<void> _showFCMNotificationLocally(RemoteMessage message) async {
+    try {
+      final title = message.notification?.title ?? '';
+      final body = message.notification?.body ?? '';
+      final screen = message.data['screen'] ?? '';
+
+      await showNotification(
+        id: 50000 + DateTime.now().millisecond,
+        title: title,
+        body: body,
+        payload: 'screen=$screen',
+      );
+    } catch (e) {
+      print('❌ FCMローカル通知表示エラー: $e');
+    }
+  }
+
+  // Deep Linkのペイロードを解析
+  // 例: 'screen=morning' → {'screen': 'morning'}
+  // 例: 'type=trigger&taskId=xxx&taskIndex=0' → {'type': 'trigger', 'taskId': 'xxx', ...}
+  static Map<String, String> parsePayload(String? payload) {
+    if (payload == null || payload.isEmpty) return {};
+    final result = <String, String>{};
+    for (final part in payload.split('&')) {
+      final kv = part.split('=');
+      if (kv.length == 2) {
+        result[Uri.decodeComponent(kv[0])] = Uri.decodeComponent(kv[1]);
+      }
+    }
+    return result;
+  }
 
 }

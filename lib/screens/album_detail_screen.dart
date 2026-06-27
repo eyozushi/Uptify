@@ -722,7 +722,7 @@ Future<void> _saveLyricNotes(String taskId, List<LyricNoteItem> notes) async {
               const SizedBox(height: 30),
 
               // Options
-              _buildOptionItem(Icons.play_arrow, '再生', () {
+              _buildOptionItem(Icons.play_arrow, 'Play', () {
                 Navigator.pop(context);
                 // 🎵 このタスクから再生開始
                 if (widget.onPlayTaskPressed != null) {
@@ -731,13 +731,13 @@ Future<void> _saveLyricNotes(String taskId, List<LyricNoteItem> notes) async {
                   widget.onPlayPressed?.call();
                 }
               }),
-              _buildOptionItem(Icons.playlist_add, 'プレイリストに追加', () {
+              _buildOptionItem(Icons.playlist_add, 'Add to Playlist', () {
                 Navigator.pop(context);
               }),
-              _buildOptionItem(Icons.share, '共有', () {
+              _buildOptionItem(Icons.share, 'Share', () {
                 Navigator.pop(context);
               }),
-              _buildOptionItem(Icons.info_outline, '詳細を表示', () {
+              _buildOptionItem(Icons.info_outline, 'View Details', () {
                 Navigator.pop(context);
               }),
 

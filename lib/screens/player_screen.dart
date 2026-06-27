@@ -1,7 +1,8 @@
-// player_screen.dart - タイマー削除版（MainWrapper中心設計）
+// player_screen.dart - trigger機能対応版
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
@@ -19,6 +20,15 @@ import 'album_detail_screen.dart';
 import 'package:palette_generator/palette_generator.dart';
 import '../widgets/lyric_notes_widget.dart';
 import 'reality_remaster_camera_screen.dart';
+
+// トリガーページの種別
+enum _PlayerPageType { idealSelf, trigger, task }
+
+class _PlayerPage {
+  final _PlayerPageType type;
+  final int taskIndex; // idealSelfは -1、trigger/taskは実際のタスクインデックス
+  const _PlayerPage({required this.type, required this.taskIndex});
+}
 
 
 // カスタムの太いプラスアイコンを描画するクラス
@@ -112,6 +122,13 @@ class PlayerScreen extends StatefulWidget {
   final Function(TaskItem task, bool wasSuccessful)? onTaskCompleted;
   final Function(Map<String, int>)? onCompletionCountsChanged;
    final Function(Color)? onAlbumColorChanged;
+  final Color? initialColor;
+  // トリガー通知からの起動時に指定するタスクインデックス
+  final int? triggerTaskIndex;
+  // 通知ごとに変わるカウンタ（同じtaskIndexでも毎回didUpdateWidgetを発火させるため）
+  final int triggerGeneration;
+  // 通常モードでプレイヤーを開くたびに変わるカウンタ（triggerMode強制クリア用）
+  final int playerShowGeneration;
 
   const PlayerScreen({
     super.key,
@@ -121,7 +138,7 @@ class PlayerScreen extends StatefulWidget {
     required this.albumImagePath,
     this.albumCoverImage,
     this.isPlayingSingleAlbum = false,
-    this.playingSingleAlbumId,  // 🆕 追加
+    this.playingSingleAlbumId,
     this.onDataChanged,
     this.initialTaskIndex,
     this.initialIsPlaying,
@@ -136,6 +153,10 @@ class PlayerScreen extends StatefulWidget {
     this.onTaskCompleted,
     this.onCompletionCountsChanged,
     this.onAlbumColorChanged,
+    this.initialColor,
+    this.triggerTaskIndex,
+    this.triggerGeneration = 0,
+    this.playerShowGeneration = 0,
   });
 
   @override
@@ -159,9 +180,23 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   List<TaskItem> _tasks = [];
   bool _isForcePageChange = false;
 
-  bool _isScrollAtTop = true; 
+  bool _isScrollAtTop = true;
+  bool _shouldPassGestureToParent = false;
 
-  bool _shouldPassGestureToParent = false; // 🔧 追加
+  // トリガーモード
+  bool _triggerModeEnabled = false;
+  int? _forcedTriggerTaskIdx; // 通知タップ時に強制表示するトリガーページのタスクIndex
+  List<_PlayerPage> _pages = [];
+  late AnimationController _triggerProgressController;
+  static const int _triggerDurationSeconds = 60; // トリガーの基本時間は1分
+
+  // ページ管理ヘルパー
+  _PlayerPage get _currentPage => _pages.isNotEmpty
+      ? _pages[_currentIndex.clamp(0, _pages.length - 1)]
+      : const _PlayerPage(type: _PlayerPageType.task, taskIndex: 0);
+  bool get _isCurrentIdealSelf => _currentPage.type == _PlayerPageType.idealSelf;
+  bool get _isCurrentTrigger => _currentPage.type == _PlayerPageType.trigger;
+  int get _currentTaskIdx => _currentPage.taskIndex;
 
   // 🆕 Reality Remaster関連
   Map<String, RealityRemasterPhoto?> _realityRemasterPhotos = {};
@@ -178,9 +213,9 @@ bool _isDragging = false;
   
   late AnimationController _slideController;
   late AnimationController _progressAnimationController;
-late Animation<double> _progressAnimation;
-double _lastProgressValue = 0.0;
   late Animation<Offset> _slideAnimation;
+  int _debugFrameCount = 0;
+
 
 
   final DataService _dataService = DataService();
@@ -199,7 +234,6 @@ double _lastProgressValue = 0.0;
   return _isScrollAtTop;
 }
   
-  // 🔧 修正：デフォルト色を黒に変更
 Color _dominantColor = Colors.black;
 Color _accentColor = Colors.black;
   bool _isExtractingColors = false;
@@ -211,62 +245,206 @@ Map<String, List<LyricNoteItem>> _taskLyricNotes = {};  // 🔧 変更: String �
   @override
 void initState() {
   super.initState();
+  if (widget.initialColor != null) {
+    _dominantColor = widget.initialColor!;
+    _accentColor = widget.initialColor!;
+  }
   _initializeData();
   _setupAnimations();
 
   _loadTaskLyricNotes();
-  
+
   WidgetsBinding.instance.addPostFrameCallback((_) {
     _extractColorsFromImage();
   });
 
   _loadRealityRemasterPhotos();
-
   _cleanupOldPhotosIfNeeded();
-  
-  
+
   if (widget.todayTaskCompletions != null) {
     _todayTaskCompletions = Map.from(widget.todayTaskCompletions!);
   } else {
     _loadTodayCompletions();
   }
-  
+
   if (widget.initialElapsedSeconds != null) {
     _elapsedSeconds = widget.initialElapsedSeconds!;
   }
-  
+
   if (widget.initialProgress != null) {
     _currentProgress = widget.initialProgress!;
   }
-  
+
   if (widget.initialIsPlaying != null) {
     _isPlaying = widget.initialIsPlaying!;
   }
-  
-  // 初期タスクインデックス設定
-  if (widget.initialTaskIndex != null) {
+
+  // トリガー通知から開いた場合はトリガーモードを有効化
+  if (widget.triggerTaskIndex != null) {
+    print('🚀 initState: triggerTaskIndex=${widget.triggerTaskIndex} → trigger mode ON');
+    _triggerModeEnabled = true;
+    _forcedTriggerTaskIdx = widget.triggerTaskIndex;
+  }
+
+  // ページリストを構築
+  _pages = _computePages();
+
+  // 初期ページインデックス設定
+  if (widget.triggerTaskIndex != null) {
+    // トリガー通知からの起動: 対応するトリガーページへ
+    final targetTaskIdx = widget.triggerTaskIndex!;
+    final triggerPageIdx = _pages.indexWhere(
+        (p) => p.type == _PlayerPageType.trigger && p.taskIndex == targetTaskIdx);
+    if (triggerPageIdx >= 0) {
+      _currentIndex = triggerPageIdx;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      setState(() { _isInitializationComplete = true; });
+      // 通知から開いた場合：残り5秒の位置から自動再生
+      final startValue = (_triggerDurationSeconds - 7) / _triggerDurationSeconds;
+      _startTriggerCountdown(autoPlay: true, startValue: startValue);
+    });
+  } else if (widget.initialTaskIndex != null) {
     if (widget.isPlayingSingleAlbum) {
       _currentIndex = widget.initialTaskIndex!;
     } else {
-      if (widget.initialTaskIndex! == -1) {
-        _currentIndex = 0;
-      } else {
-        _currentIndex = widget.initialTaskIndex! + 1;
-      }
+      _currentIndex = widget.initialTaskIndex! == -1 ? 0 : widget.initialTaskIndex! + 1;
     }
-    
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      setState(() {
-        _isInitializationComplete = true;
-      });
+      setState(() { _isInitializationComplete = true; });
+      if (!_isCurrentTrigger && (_isCurrentIdealSelf || _isPlaying)) {
+        _syncTaskProgressController();
+      }
     });
   } else {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      setState(() {
-        _isInitializationComplete = true;
-      });
+      setState(() { _isInitializationComplete = true; });
+      if (!_isCurrentTrigger && (_isCurrentIdealSelf || _isPlaying)) {
+        _syncTaskProgressController();
+      }
     });
   }
+}
+
+/// ページリストを構築（トリガーモードに応じて変わる）
+List<_PlayerPage> _computePages() {
+  final pages = <_PlayerPage>[];
+  if (!widget.isPlayingSingleAlbum) {
+    pages.add(const _PlayerPage(type: _PlayerPageType.idealSelf, taskIndex: -1));
+  }
+  for (int i = 0; i < widget.tasks.length; i++) {
+    final showTrigger = _triggerModeEnabled &&
+        (widget.tasks[i].trigger != null || _forcedTriggerTaskIdx == i);
+    if (showTrigger) {
+      pages.add(_PlayerPage(type: _PlayerPageType.trigger, taskIndex: i));
+    }
+    pages.add(_PlayerPage(type: _PlayerPageType.task, taskIndex: i));
+  }
+  return pages;
+}
+
+/// 長押しでトリガーモードをトグル
+void _onLongPress() {
+  setState(() {
+    // 現在どのコンテンツを見ているか記録
+    final currentTaskIdx = _isCurrentIdealSelf ? -1 : _currentTaskIdx;
+
+    _triggerModeEnabled = !_triggerModeEnabled;
+    _pages = _computePages();
+
+    // 同じコンテンツに留まるようにインデックス調整
+    if (currentTaskIdx == -1) {
+      _currentIndex = 0;
+    } else {
+      final newIdx = _pages.indexWhere(
+          (p) => p.type == _PlayerPageType.task && p.taskIndex == currentTaskIdx);
+      if (newIdx >= 0) _currentIndex = newIdx;
+    }
+    _dragDistance = 0.0;
+  });
+  _stopTriggerCountdown();
+}
+
+/// ダブルタップで通常ページ ↔ トリガーページを切り替え
+void _onDoubleTap() {
+  if (_isCurrentIdealSelf) return;
+
+  final taskIdx = _currentTaskIdx;
+
+  if (_isCurrentTrigger) {
+    // トリガーページ → タスクページへ（トリガーモード解除）
+    _stopTriggerCountdown();
+    _triggerModeEnabled = false;
+    _forcedTriggerTaskIdx = null;
+    final pages = _computePages();
+    final taskPageIdx = pages.indexWhere(
+        (p) => p.type == _PlayerPageType.task && p.taskIndex == taskIdx);
+    setState(() {
+      _pages = pages;
+      _currentIndex = taskPageIdx >= 0 ? taskPageIdx : 0;
+      _dragDistance = 0.0;
+    });
+  } else {
+    // タスクページ → トリガーページへ（プレビュー：0秒で停止、自動再生なし）
+    _triggerModeEnabled = true;
+    _forcedTriggerTaskIdx = taskIdx;
+    final pages = _computePages();
+    final triggerPageIdx = pages.indexWhere(
+        (p) => p.type == _PlayerPageType.trigger && p.taskIndex == taskIdx);
+    if (triggerPageIdx >= 0) {
+      setState(() {
+        _pages = pages;
+        _currentIndex = triggerPageIdx;
+        _dragDistance = 0.0;
+        _isInitializationComplete = true;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _startTriggerCountdown(autoPlay: false, startValue: 0.0);
+      });
+    }
+  }
+}
+
+/// トリガーカウントダウン制御
+/// [autoPlay]: trueなら即アニメーション開始、falseなら停止したまま（プレビュー）
+/// [startValue]: 0.0〜1.0で開始位置（通知から開く場合は残り5秒 = 55/60）
+void _startTriggerCountdown({bool autoPlay = true, double startValue = 0.0}) {
+  final prevValue = _triggerProgressController.value;
+  final clampedStart = startValue.clamp(0.0, 1.0);
+  final remainingSec = (1.0 - clampedStart) * _triggerDurationSeconds;
+  print('⏱️ _startTriggerCountdown: prevValue=${prevValue.toStringAsFixed(4)} startValue=${clampedStart.toStringAsFixed(4)} remainingSec=${remainingSec.toStringAsFixed(1)} autoPlay=$autoPlay');
+  _triggerProgressController.stop();
+  _triggerProgressController.value = clampedStart;
+  if (autoPlay) {
+    _triggerProgressController.forward();
+  }
+}
+
+void _stopTriggerCountdown() {
+  _triggerProgressController.stop();
+}
+
+/// 外部からトリガーページを直接表示させる（GlobalKey経由で呼ぶ）
+void showTriggerPage(int taskIndex) {
+  print('📌 showTriggerPage called: taskIndex=$taskIndex triggerCtrlValue=${_triggerProgressController.value.toStringAsFixed(4)}');
+  _triggerModeEnabled = true;
+  _forcedTriggerTaskIdx = taskIndex;
+  final pages = _computePages();
+  final triggerPageIdx = pages.indexWhere(
+      (p) => p.type == _PlayerPageType.trigger && p.taskIndex == taskIndex);
+  setState(() {
+    _pages = pages;
+    _currentIndex = triggerPageIdx >= 0 ? triggerPageIdx : 0;
+    _dragDistance = 0.0;
+    _isInitializationComplete = true;
+  });
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted) {
+      // 通知から開いた場合：残り5秒の位置から自動再生
+      final startValue = (_triggerDurationSeconds - 7) / _triggerDurationSeconds;
+      _startTriggerCountdown(autoPlay: true, startValue: startValue);
+    }
+  });
 }
 
 /// 🆕 新規追加：外部から強制更新を受け取る
@@ -392,12 +570,9 @@ Future<void> _loadTaskLyricNotes() async {
 
   // 🆕 Reality Remasterカメラを開く
   Future<void> _openRealityRemasterCamera() async {
-    // 理想像ページでは使用不可
-    if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-      return;
-    }
-    
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
+    if (_isCurrentIdealSelf || _isCurrentTrigger) return;
+
+    final actualTaskIndex = _currentTaskIdx;
     if (actualTaskIndex < 0 || actualTaskIndex >= _tasks.length) {
       return;
     }
@@ -443,12 +618,9 @@ Future<void> _loadTaskLyricNotes() async {
 
   // 🆕 理想に戻す（Reality Remaster写真を削除）
   Future<void> _resetToIdeal() async {
-    // 理想像ページでは使用不可
-    if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-      return;
-    }
-    
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
+    if (_isCurrentIdealSelf || _isCurrentTrigger) return;
+
+    final actualTaskIndex = _currentTaskIdx;
     if (actualTaskIndex < 0 || actualTaskIndex >= _tasks.length) {
       return;
     }
@@ -540,24 +712,102 @@ Future<void> _loadTaskLyricNotes() async {
 void didUpdateWidget(PlayerScreen oldWidget) {
   super.didUpdateWidget(oldWidget);
 
+  // トリガー通知から起動した場合の処理（generation変化で確実に検知）
+  if (widget.triggerGeneration != oldWidget.triggerGeneration && widget.triggerTaskIndex != null) {
+    print('🔄 didUpdateWidget: triggerGeneration changed (${oldWidget.triggerGeneration}→${widget.triggerGeneration}) ctrlValue=${_triggerProgressController.value.toStringAsFixed(4)}');
+    _stopTriggerCountdown();
+    _triggerModeEnabled = true;
+    _forcedTriggerTaskIdx = widget.triggerTaskIndex;
+    final pages = _computePages();
+    final targetIdx = widget.triggerTaskIndex!;
+    final triggerPageIdx = pages.indexWhere(
+        (p) => p.type == _PlayerPageType.trigger && p.taskIndex == targetIdx);
+    int initialIndex = triggerPageIdx >= 0 ? triggerPageIdx : pages.indexWhere(
+        (p) => p.type == _PlayerPageType.task && p.taskIndex == targetIdx);
+    if (initialIndex < 0) initialIndex = 0;
+    setState(() {
+      _pages = pages;
+      _currentIndex = initialIndex;
+      _dragDistance = 0.0;
+      _isInitializationComplete = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        final startValue = (_triggerDurationSeconds - 7) / _triggerDurationSeconds;
+        _startTriggerCountdown(autoPlay: true, startValue: startValue);
+      }
+    });
+    return;
+  }
+
+  // タスクリストが変わったらページリストを再構築
+  if (widget.tasks != oldWidget.tasks) {
+    setState(() {
+      _pages = _computePages();
+      _currentIndex = _currentIndex.clamp(0, _pages.length - 1);
+    });
+  }
+
   if (widget.albumCoverImage != oldWidget.albumCoverImage ||
       widget.albumImagePath != oldWidget.albumImagePath) {
     _extractColorsFromImage();
   }
 
+  // トリガーモードが外部からクリアされた場合（タスク終了通知など）
+  if (widget.triggerTaskIndex != oldWidget.triggerTaskIndex &&
+      widget.triggerTaskIndex == null &&
+      _triggerModeEnabled) {
+    _stopTriggerCountdown();
+    _triggerModeEnabled = false;
+    _forcedTriggerTaskIdx = null;
+    final newPages = _computePages();
+    setState(() {
+      _pages = newPages;
+      _currentIndex = _currentIndex.clamp(0, newPages.length - 1);
+    });
+  }
+
+  // 通常モードでプレイヤーが開かれた場合（ダブルタップ/長押しによるtriggerModeをリセット）
+  if (widget.playerShowGeneration != oldWidget.playerShowGeneration &&
+      widget.triggerTaskIndex == null &&
+      _triggerModeEnabled) {
+    _stopTriggerCountdown();
+    final savedTaskIdx = _isCurrentIdealSelf ? -1 : _currentTaskIdx;
+    _triggerModeEnabled = false;
+    _forcedTriggerTaskIdx = null;
+    final newPages = _computePages();
+    int newCurrentIndex;
+    if (savedTaskIdx == -1) {
+      newCurrentIndex = 0;
+    } else {
+      final taskPageIdx = newPages.indexWhere(
+          (p) => p.type == _PlayerPageType.task && p.taskIndex == savedTaskIdx);
+      newCurrentIndex = taskPageIdx >= 0 ? taskPageIdx : (newPages.length - 1).clamp(0, newPages.length - 1);
+    }
+    setState(() {
+      _pages = newPages;
+      _currentIndex = newCurrentIndex;
+    });
+    // プログレスバーを現在の再生状態に同期（リセットしない）
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncTaskProgressController();
+    });
+  }
+
   // 強制ページ変更の処理
-  if (widget.forcePageIndex != null && 
+  if (widget.forcePageIndex != null &&
       widget.forcePageIndex != oldWidget.forcePageIndex) {
     final newPageIndex = widget.forcePageIndex!;
-    
+
     _isForcePageChange = true;
     _isInitializationComplete = false;
-    
+
     setState(() {
-      _currentIndex = newPageIndex;
+      _pages = _computePages();
+      _currentIndex = newPageIndex.clamp(0, _pages.length - 1);
       _dragDistance = 0.0;
     });
-    
+
     Future.delayed(const Duration(milliseconds: 100), () {
       if (mounted) {
         _isForcePageChange = false;
@@ -579,84 +829,99 @@ void didUpdateWidget(PlayerScreen oldWidget) {
     needsUpdate = true;
   }
   
-  if (widget.initialProgress != null && 
-      widget.initialProgress != oldWidget.initialProgress) {
-    needsUpdate = true;
-  }
-  
-  if (widget.initialElapsedSeconds != null && 
-      widget.initialElapsedSeconds != oldWidget.initialElapsedSeconds) {
-    needsUpdate = true;
-  }
-  
   if (needsUpdate) {
     setState(() {
-      if (widget.todayTaskCompletions != null && 
+      if (widget.todayTaskCompletions != null &&
           widget.todayTaskCompletions != oldWidget.todayTaskCompletions) {
         _todayTaskCompletions = Map.from(widget.todayTaskCompletions!);
       }
-      
-      
-      if (widget.initialIsPlaying != null && 
+
+      if (widget.initialIsPlaying != null &&
           widget.initialIsPlaying != oldWidget.initialIsPlaying) {
         _isPlaying = widget.initialIsPlaying!;
       }
-      
-      if (widget.initialProgress != null && 
-          widget.initialProgress != oldWidget.initialProgress) {
-        _currentProgress = widget.initialProgress!;
-      }
-      
-      if (widget.initialElapsedSeconds != null && 
-          widget.initialElapsedSeconds != oldWidget.initialElapsedSeconds) {
-        _elapsedSeconds = widget.initialElapsedSeconds!;
-      }
-    });
-    
-
-    // 🔧 修正: 進捗アニメーションの更新（リセット時は即座に0.0）
-    if (widget.initialProgress != null && 
-        widget.initialProgress != oldWidget.initialProgress) {
-      if (widget.initialProgress! == 0.0) {
-        // リセット時は即座に0.0にする（アニメーションなし）
-        _progressAnimationController.stop();
-        _progressAnimation = AlwaysStoppedAnimation<double>(0.0);
-        _lastProgressValue = 0.0;
-      } else {
-        // 通常時はアニメーション
-        _animateProgress(widget.initialProgress!);
-      }
-    }
-    
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        setState(() {});
-      }
     });
   }
+
+  // isPlayingがfalse→trueに変わった時（バックグラウンド復帰など）アニメーションを再開
+  if (!_isCurrentIdealSelf && !_isCurrentTrigger &&
+      widget.initialIsPlaying == true &&
+      oldWidget.initialIsPlaying != true &&
+      !_progressAnimationController.isAnimating) {
+    _syncTaskProgressController();
+  }
+
+  // 完了ダイアログ後などで進捗がリセットされた場合、プログレスバーを同期する
+  // （_isPlaying=false のままで widget.initialProgress だけ変化するケース）
+  if (!_isCurrentIdealSelf && !_isCurrentTrigger &&
+      !_isPlaying &&
+      widget.initialProgress != null &&
+      widget.initialProgress != oldWidget.initialProgress) {
+    _progressAnimationController.stop();
+    _progressAnimationController.value = widget.initialProgress!.clamp(0.0, 1.0);
+  }
+
 }
 
-// 🆕 新規追加: 進捗バーをアニメーションさせる
-void _animateProgress(double targetProgress) {
-  if (!mounted) return;
-  
-  final currentValue = _progressAnimation.value;
-  
-  _progressAnimation = Tween<double>(
-    begin: currentValue,
-    end: targetProgress,
-  ).animate(CurvedAnimation(
-    parent: _progressAnimationController,
-    curve: Curves.linear,
-  ));
-  
-  _progressAnimationController.forward(from: 0.0);
-  _lastProgressValue = targetProgress;
+
+
+
+
+
+/// タスクページのアニメーションを再生状態に同期する
+/// [resetProgress]: trueなら進捗を0から開始（タスク切り替え時）
+void _syncTaskProgressController({bool resetProgress = false}) {
+  if (_isCurrentTrigger) return; // トリガーは専用コントローラーを使用
+
+  print('🔄 _syncTaskProgressController: reset=$resetProgress | idealSelf=$_isCurrentIdealSelf | isPlaying=$_isPlaying | animating=${_progressAnimationController.isAnimating} | currentValue=${_progressAnimationController.value.toStringAsFixed(4)} | initialProgress=${widget.initialProgress?.toStringAsFixed(4)}');
+
+  if (_isCurrentIdealSelf) {
+    // idealSelf: 現在時刻から1日の終わりまでをアニメーション
+    // duration は全体時間(totalMs)を設定し、forward()が残り割合を自動計算する
+    _progressAnimationController.stop();
+    final now = DateTime.now();
+    const totalMs = 24 * 60 * 60 * 1000;
+    final elapsedMs =
+        (now.hour * 3600 + now.minute * 60 + now.second) * 1000 +
+        now.millisecond;
+    _progressAnimationController.value =
+        (elapsedMs / totalMs).clamp(0.0, 1.0);
+    if (elapsedMs < totalMs) {
+      _progressAnimationController.duration =
+          const Duration(milliseconds: 24 * 60 * 60 * 1000);
+      _progressAnimationController.forward();
+    }
+    return;
+  }
+
+  final taskIdx = _currentTaskIdx;
+  if (taskIdx < 0 || taskIdx >= widget.tasks.length) return;
+  final totalMs = widget.tasks[taskIdx].duration * 60 * 1000;
+  if (totalMs <= 0) return;
+
+  if (resetProgress) {
+    _progressAnimationController.stop();
+    _progressAnimationController.value = 0.0;
+  }
+
+  if (_isPlaying) {
+    _progressAnimationController.stop();
+    if (!resetProgress) {
+      _progressAnimationController.value =
+          (widget.initialProgress ?? 0.0).clamp(0.0, 1.0);
+    }
+    // duration は全体時間(totalMs)を設定する。
+    // forward() は内部で (1 - value) の割合だけ走るため、
+    // duration = remainingMs にすると二重計算で速くなってしまうバグを修正。
+    if (_progressAnimationController.value < 1.0) {
+      _progressAnimationController.duration =
+          Duration(milliseconds: totalMs);
+      _progressAnimationController.forward();
+    }
+  } else {
+    _progressAnimationController.stop();
+  }
 }
-
-
-
-
 
 void _handleSwipeStart(DragStartDetails details) {
   _isDragging = true;
@@ -665,19 +930,15 @@ void _handleSwipeStart(DragStartDetails details) {
 
 void _handleSwipeUpdate(DragUpdateDetails details) {
   if (!_isDragging) return;
-  
-  final totalCount = widget.isPlayingSingleAlbum ? _tasks.length : _tasks.length + 1;
-  
+
+  final totalCount = _pages.length;
+
   setState(() {
-    // 🔧 追加：最初のページで右スワイプを制限
     if (_currentIndex == 0 && _dragDistance + details.delta.dx > 0) {
-      _dragDistance += details.delta.dx * 0.3; // 抵抗感を出す
-    } 
-    // 🔧 追加：最後のページで左スワイプを制限
-    else if (_currentIndex == totalCount - 1 && _dragDistance + details.delta.dx < 0) {
-      _dragDistance += details.delta.dx * 0.3; // 抵抗感を出す
-    } 
-    else {
+      _dragDistance += details.delta.dx * 0.3;
+    } else if (_currentIndex == totalCount - 1 && _dragDistance + details.delta.dx < 0) {
+      _dragDistance += details.delta.dx * 0.3;
+    } else {
       _dragDistance += details.delta.dx;
     }
   });
@@ -686,20 +947,16 @@ void _handleSwipeUpdate(DragUpdateDetails details) {
 void _handleSwipeEnd(DragEndDetails details) {
   if (!_isDragging) return;
   _isDragging = false;
-  
+
   final screenWidth = MediaQuery.of(context).size.width;
   final threshold = screenWidth * 0.3;
-  
-  final totalCount = widget.isPlayingSingleAlbum ? _tasks.length : _tasks.length + 1; // 🔧 追加
-  
+  final totalCount = _pages.length;
+
   if (_dragDistance > threshold && _currentIndex > 0) {
-    // 前のページへ
     _animateToPage(_currentIndex - 1);
-  } else if (_dragDistance < -threshold && _currentIndex < totalCount - 1) { // 🔧 修正：範囲チェック追加
-    // 次のページへ
+  } else if (_dragDistance < -threshold && _currentIndex < totalCount - 1) {
     _animateToPage(_currentIndex + 1);
   } else {
-    // 🔧 修正：位置をリセット（中央に戻す）
     _resetPosition();
   }
 }
@@ -724,19 +981,35 @@ void _animateToPage(int newIndex) {
   //   _dragDistance = 0.0;
   // });
   
-  // 🔧 追加：アニメーション完了後に状態を更新
+  // アニメーション完了後に状態を更新
   _swipeController.forward(from: 0.0).then((_) {
     if (mounted) {
       setState(() {
         _currentIndex = newIndex;
         _dragDistance = 0.0;
       });
-      
-      // 🔧 追加：アニメーション完了後に通知
+
+      // トリガーページへ遷移した場合は0秒で停止（自動再生しない）
+      if (_pages.isNotEmpty &&
+          newIndex < _pages.length &&
+          _pages[newIndex].type == _PlayerPageType.trigger) {
+        _startTriggerCountdown(autoPlay: false, startValue: 0.0);
+      } else {
+        _stopTriggerCountdown();
+      }
+
+      // タスクページへ遷移したらプログレスコントローラーを同期
+      _syncTaskProgressController(resetProgress: true);
+
+      // アニメーション完了後に通知
       if (_isInitializationComplete && !_isForcePageChange) {
-        
         if (widget.onStateChanged != null) {
-          final taskIndex = widget.isPlayingSingleAlbum ? newIndex : (newIndex > 0 ? newIndex - 1 : -1);
+          final newPage = _pages.isNotEmpty && newIndex < _pages.length
+              ? _pages[newIndex]
+              : null;
+          final taskIndex = newPage?.type == _PlayerPageType.idealSelf
+              ? -1
+              : (newPage?.taskIndex ?? -1);
           
           widget.onStateChanged!(
             currentTaskIndex: taskIndex,
@@ -824,20 +1097,38 @@ void _resetPosition() {
     setState(() {});
   });
 
-  // 🆕 追加: 進捗バーアニメーション
+  // タスク進捗用: forward()でタスク時間全体を一定速度で走る
   _progressAnimationController = AnimationController(
-    duration: const Duration(milliseconds: 1000),
+    duration: const Duration(seconds: 1), // duration は _syncTaskProgressController で動的に設定
     vsync: this,
-  );
+  )..addStatusListener((status) {
+    print('🎬 progressAnim status: $status | value=${_progressAnimationController.value.toStringAsFixed(4)} | page=$_currentIndex | idealSelf=$_isCurrentIdealSelf');
+    // アニメーション完了 = タスク時間が経過 → MainWrapperに即通知してダイアログを即表示
+    if (status == AnimationStatus.completed && mounted && _isPlaying && !_isCurrentIdealSelf && !_isCurrentTrigger) {
+      setState(() { _isPlaying = false; });
+      widget.onStateChanged?.call(isPlaying: false, progress: 1.0);
+    }
+  });
 
-  _progressAnimation = Tween<double>(
-    begin: 0.0,
-    end: 0.0,
-  ).animate(CurvedAnimation(
-    parent: _progressAnimationController,
-    curve: Curves.linear,
-  ))..addListener(() {
+  // トリガー用スムーズ進捗コントローラー（1分間）
+  _triggerProgressController = AnimationController(
+    duration: const Duration(seconds: _triggerDurationSeconds),
+    vsync: this,
+  )..addListener(() {
     setState(() {});
+  })..addStatusListener((status) {
+    if (status == AnimationStatus.completed && mounted) {
+      // カウントダウン完了 → 次のタスクページへ自動遷移
+      if (_isCurrentTrigger && _currentIndex < _pages.length - 1) {
+        _animateToPage(_currentIndex + 1);
+        Future.delayed(const Duration(milliseconds: 450), () {
+          if (mounted && !_isPlaying && !_isCurrentTrigger) {
+            setState(() { _isPlaying = true; });
+            widget.onStateChanged?.call(isPlaying: true);
+          }
+        });
+      }
+    }
   });
 }
 
@@ -845,8 +1136,8 @@ void _resetPosition() {
   Future<void> _loadAdditionalData() async {
     final data = await _dataService.loadUserData();
     setState(() {
-      _todayLyrics = data['todayLyrics'] ?? '今日という日を大切に生きよう\\n一歩ずつ理想の自分に近づいていく\\n昨日の自分を超えていこう\\n今この瞬間を輝かせよう';
-      _aboutArtist = data['aboutArtist'] ?? 'あなたの人生という音楽の主人公。毎日新しい楽曲を作り続ける唯一無二のアーティスト。時には激しく、時には優しく、常に成長を続けている。今日もまた新しいメロディーを奏でている。';
+      _todayLyrics = data['todayLyrics'] ?? 'Live today with intention\\nStep by step, becoming your ideal self\\nSurpass who you were yesterday\\nMake this very moment shine';
+      _aboutArtist = data['aboutArtist'] ?? 'The protagonist of the music that is your life. A one-of-a-kind artist who keeps creating new songs every day. Sometimes fierce, sometimes gentle — always growing. Today, you play a brand new melody.';
       
       if (!widget.isPlayingSingleAlbum && widget.albumCoverImage == null) {
         final savedImageBytes = _dataService.getSavedImageBytes();
@@ -1004,7 +1295,13 @@ Future<void> _extractColorsFromImage() async {
           }
           
           selectedColor = bestColor.color;
-          print('🎨 最終選択色: $selectedColor (score: ${bestScore.toStringAsFixed(1)})');
+          // 彩度・明度を鮮やかなレンジに正規化
+          // lightness 0.35-0.55: 黒 lerp 0.4 後も色が潰れない明るさを確保
+          final rawHsl = HSLColor.fromColor(selectedColor);
+          final boostedSat = (rawHsl.saturation * 1.4).clamp(0.50, 0.95);
+          final clampedLight = rawHsl.lightness.clamp(0.35, 0.55);
+          selectedColor = rawHsl.withSaturation(boostedSat).withLightness(clampedLight).toColor();
+          print('🎨 最終選択色（正規化後）: $selectedColor (score: ${bestScore.toStringAsFixed(1)})');
         }
         
         // 【既存メソッドの修正】該当部分のみ
@@ -1068,19 +1365,28 @@ if (widget.onAlbumColorChanged != null) {
 
   @override
 void dispose() {
-  _slideController.dispose();  
+  _slideController.dispose();
   _swipeController.dispose();
-  _contentScrollController.dispose(); // 🔧 追加
-  _progressAnimationController.dispose(); 
+  _contentScrollController.dispose();
+  _progressAnimationController.dispose();
+  _triggerProgressController.dispose();
   _audioService.dispose();
   super.dispose();
 }
 
 
   void _togglePlayPause() {
-  // 🔧 修正：理想像ページでは何もしない
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-    print('🔧 PlayerScreen: 理想像ページでは再生/一時停止できません');
+  if (_isCurrentIdealSelf) return;
+
+  // トリガーページ: カウントダウンを再生/一時停止
+  if (_isCurrentTrigger) {
+    print('▶️ _togglePlayPause trigger: isAnimating=${_triggerProgressController.isAnimating} value=${_triggerProgressController.value.toStringAsFixed(4)}');
+    if (_triggerProgressController.isAnimating) {
+      _triggerProgressController.stop();
+    } else {
+      _triggerProgressController.forward();
+    }
+    setState(() {});
     return;
   }
   
@@ -1101,23 +1407,22 @@ void dispose() {
   setState(() {
     _isPlaying = !_isPlaying;
   });
-  
+
+  _syncTaskProgressController();
+
   if (widget.onStateChanged != null) {
     widget.onStateChanged!(
       isPlaying: _isPlaying,
     );
   }
-  
+
   print('🔧 PlayerScreen: ユーザー操作による再生状態変更: $_isPlaying');
 }
 
-  // 🔧 修正: タスク完了ボタンタップ処理（簡略化）
   Future<void> _onTaskCompletionTap() async {
-    if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-      return;
-    }
-    
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
+    if (_isCurrentIdealSelf || _isCurrentTrigger) return;
+
+    final actualTaskIndex = _currentTaskIdx;
     if (actualTaskIndex < 0 || actualTaskIndex >= _tasks.length) {
       return;
     }
@@ -1151,14 +1456,9 @@ void dispose() {
 
   // 🔧 修正: 進捗リセット処理（MainWrapperに通知）
   void _resetProgressOnly() {
-  // 🔧 修正: アニメーションを完全停止
   _progressAnimationController.stop();
   _progressAnimationController.value = 0.0;
-  
-  // 🔧 修正: アニメーションを0.0で再構築
-  _progressAnimation = AlwaysStoppedAnimation<double>(0.0);
-  _lastProgressValue = 0.0;
-  
+
   setState(() {
     _elapsedSeconds = 0;
     _currentProgress = 0.0;
@@ -1246,7 +1546,7 @@ void dispose() {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('❌ 記録の保存に失敗しました'),
+          content: Text('❌ Failed to save record'),
           backgroundColor: Colors.red,
           duration: Duration(seconds: 2),
         ),
@@ -1280,103 +1580,92 @@ Future<void> _recordNewTaskCompletion() async {
   }
 
   String _getCurrentTitle() {
-  if (_currentIndex == 0) {
-    if (widget.isPlayingSingleAlbum) {
-      // 🔧 修正：widget.tasksを直接参照
-      return widget.tasks.isNotEmpty ? widget.tasks[0].title : widget.idealSelf;
-    }
-    return widget.idealSelf;
-  } else {
-    final taskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
-    // 🔧 修正：widget.tasksを直接参照
-    if (taskIndex < widget.tasks.length) {
-      return widget.tasks[taskIndex].title;
+  if (_isCurrentIdealSelf) return widget.idealSelf;
+  if (_isCurrentTrigger) {
+    final idx = _currentTaskIdx;
+    if (idx >= 0 && idx < widget.tasks.length) {
+      final task = widget.tasks[idx];
+      return task.trigger?.name ?? task.title;
     }
     return '';
   }
+  // task page
+  final idx = _currentTaskIdx;
+  return (idx >= 0 && idx < widget.tasks.length)
+      ? widget.tasks[idx].title
+      : '';
 }
   String _getCurrentDescription() {
-  if (_currentIndex == 0) {
-    if (widget.isPlayingSingleAlbum) {
-      // 🔧 修正：widget.tasksを直接参照
-      return widget.tasks.isNotEmpty ? widget.tasks[0].description : '';
-    }
-    return _todayLyrics;
-  } else {
-    final taskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
-    // 🔧 修正：widget.tasksを直接参照
-    if (taskIndex < widget.tasks.length) {
-      return widget.tasks[taskIndex].description;
-    }
-    return '';
+  if (_isCurrentIdealSelf) {
+    return widget.isPlayingSingleAlbum
+        ? (widget.tasks.isNotEmpty ? widget.tasks[0].description : '')
+        : _todayLyrics;
   }
-}
+  if (_isCurrentTrigger) return '';
+  final idx = _currentTaskIdx;
+  if (idx >= 0 && idx < widget.tasks.length) {
+    return widget.tasks[idx].description;
+  }
+  return '';
+  }
 
   double _getCurrentTimeProgress() {
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-    final now = DateTime.now();
-    final totalMinutes = now.hour * 60 + now.minute;
-    const totalMinutesInDay = 24 * 60;
-    return (totalMinutes / totalMinutesInDay).clamp(0.0, 1.0);
-  } else {
-    // 🔧 修正: アニメーション値を使用
-    return _progressAnimation.value.clamp(0.0, 1.0);
+  if (_isCurrentTrigger) {
+    return _triggerProgressController.value.clamp(0.0, 1.0);
   }
+  // idealSelf・タスクページ共通: AnimationController.value をそのまま使う
+  return _progressAnimationController.value.clamp(0.0, 1.0);
 }
 
-// 既存のメソッドを以下に変更
 String _getCurrentTime() {
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
+  if (_isCurrentIdealSelf) {
     final now = DateTime.now();
     return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-  } else {
-    // 🔧 修正: MainWrapperからの最新値を常に使用
-    final elapsedSeconds = widget.initialElapsedSeconds ?? _elapsedSeconds;
-    final minutes = elapsedSeconds ~/ 60;
-    final seconds = elapsedSeconds % 60;
+  }
+  if (_isCurrentTrigger) {
+    final elapsedSec = (_triggerDurationSeconds * _triggerProgressController.value).round();
+    final m = elapsedSec ~/ 60;
+    final s = elapsedSec % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+  // タスクページ: animation value から経過秒を導出 → 60fps で更新される
+  final idx = _currentTaskIdx;
+  if (idx >= 0 && idx < widget.tasks.length) {
+    final totalSeconds = widget.tasks[idx].duration * 60;
+    final elapsed = (_progressAnimationController.value * totalSeconds).round();
+    final minutes = elapsed ~/ 60;
+    final seconds = elapsed % 60;
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
+  final elapsedSeconds = widget.initialElapsedSeconds ?? _elapsedSeconds;
+  final minutes = elapsedSeconds ~/ 60;
+  final seconds = elapsedSeconds % 60;
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }
 
   String _getTotalTime() {
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-    return '24:00';
-  } else {
-    TaskItem? currentTask;
-    
-    if (widget.isPlayingSingleAlbum) {
-      // 🔧 修正：widget.tasksを直接参照
-      if (_currentIndex >= 0 && _currentIndex < widget.tasks.length) {
-        currentTask = widget.tasks[_currentIndex];
-      }
-    } else {
-      // 🔧 修正：widget.tasksを直接参照
-      if (_currentIndex > 0 && _currentIndex - 1 < widget.tasks.length) {
-        currentTask = widget.tasks[_currentIndex - 1];
-      }
-    }
-    
-    if (currentTask != null) {
-      return '${currentTask.duration.toString().padLeft(2, '0')}:00';
-    }
-    return '00:00';
+  if (_isCurrentIdealSelf) return '24:00';
+  if (_isCurrentTrigger) return '01:00';
+  final idx = _currentTaskIdx;
+  if (idx >= 0 && idx < widget.tasks.length) {
+    return '${widget.tasks[idx].duration.toString().padLeft(2, '0')}:00';
   }
+  return '00:00';
 }
 
   @override
 Widget build(BuildContext context) {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (widget.onStateChanged != null && mounted) {
-      widget.onStateChanged!(albumColor: _dominantColor);
-    }
-  });
   final screenWidth = MediaQuery.of(context).size.width;
   final horizontalPadding = 20.0;
   final albumMargin = 10.0;
   final albumLeftPosition = horizontalPadding + albumMargin;
   final coverSize = screenWidth - 60;
   
-  return NotificationListener<ScrollNotification>(
+  return GestureDetector(
+    behavior: HitTestBehavior.translucent,
+    onDoubleTap: _onDoubleTap,
+    onLongPress: _onLongPress,
+    child: NotificationListener<ScrollNotification>(
     onNotification: (notification) {
       if (notification is ScrollUpdateNotification) {
         setState(() {
@@ -1385,20 +1674,34 @@ Widget build(BuildContext context) {
       }
       return false;
     },
-    child: AnimatedContainer( // 🔧 変更：Container → AnimatedContainer
-  duration: const Duration(milliseconds: 800), // 🆕 追加
-  curve: Curves.easeInOut, // 🆕 追加
+    child: AnimatedContainer(
+  duration: const Duration(milliseconds: 800),
+  curve: Curves.easeInOut,
   height: MediaQuery.of(context).size.height,
   width: MediaQuery.of(context).size.width,
   decoration: BoxDecoration(
     gradient: LinearGradient(
       begin: Alignment.topCenter,
       end: Alignment.bottomCenter,
-      colors: [
-        Color.lerp(_dominantColor, Colors.black, 0.4)!,
-        Color.lerp(_dominantColor, Colors.black, 0.5)!,
-        Color.lerp(_dominantColor, Colors.black, 0.7)!,
-      ],
+      colors: _triggerModeEnabled
+          ? () {
+              final hsl = HSLColor.fromColor(_dominantColor);
+              // 上端だけ微妙に鮮やか・明るく、下端は通常状態と同じ
+              final slightlyBrightTop = hsl
+                  .withSaturation((hsl.saturation + 0.06).clamp(0.0, 1.0))
+                  .withLightness((hsl.lightness + 0.07).clamp(0.0, 1.0))
+                  .toColor();
+              return [
+                slightlyBrightTop,
+                Color.lerp(_dominantColor, Colors.black, 0.4)!,
+                Color.lerp(_dominantColor, Colors.black, 0.7)!,
+              ];
+            }()
+          : [
+              Color.lerp(_dominantColor, Colors.black, 0.4)!,
+              Color.lerp(_dominantColor, Colors.black, 0.5)!,
+              Color.lerp(_dominantColor, Colors.black, 0.7)!,
+            ],
       stops: const [0.0, 0.5, 1.0],
     ),
     borderRadius: const BorderRadius.only(
@@ -1505,6 +1808,7 @@ Widget build(BuildContext context) {
         ],
       ),
     ),
+  ),
   );
 }
 
@@ -1553,9 +1857,8 @@ Widget build(BuildContext context) {
   final scrollWidth = scrollHeight;
   final coverSize = scrollHeight;
   final itemSpacing = 20.0;
-  
-  // 🔧 修正：widget.tasksを直接参照
-  final totalPages = widget.isPlayingSingleAlbum ? widget.tasks.length : widget.tasks.length + 1;
+
+  final totalPages = _pages.length;
   
   
   return Center(
@@ -1619,19 +1922,31 @@ Widget _buildPositionedJacket({
   );
 }
 Widget _buildAlbumCover(int index, double size) {
+  // ページ種別を確認
+  if (_pages.isNotEmpty && index < _pages.length &&
+      _pages[index].type == _PlayerPageType.trigger) {
+    return _buildTriggerAlbumCover(_pages[index].taskIndex, size);
+  }
+
   Widget imageWidget;
-  
-  // 🆕 追加: Reality Remaster写真があるか確認
+
+  // Reality Remaster写真があるか確認
   RealityRemasterPhoto? remasterPhoto;
-  
-  if (index == 0 && !widget.isPlayingSingleAlbum) {
-    // 理想像ページ: Reality Remasterなし
+
+  final pageType = _pages.isNotEmpty && index < _pages.length
+      ? _pages[index].type
+      : (index == 0 && !widget.isPlayingSingleAlbum
+          ? _PlayerPageType.idealSelf
+          : _PlayerPageType.task);
+  final taskIdx = _pages.isNotEmpty && index < _pages.length
+      ? _pages[index].taskIndex
+      : (widget.isPlayingSingleAlbum ? index : index - 1);
+
+  if (pageType == _PlayerPageType.idealSelf) {
     remasterPhoto = null;
   } else {
-    // タスクページ: Reality Remaster写真をチェック
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? index : index - 1;
-    if (actualTaskIndex >= 0 && actualTaskIndex < _tasks.length) {
-      final taskId = _tasks[actualTaskIndex].id;
+    if (taskIdx >= 0 && taskIdx < _tasks.length) {
+      final taskId = _tasks[taskIdx].id;
       remasterPhoto = _realityRemasterPhotos[taskId];
     }
   }
@@ -1682,6 +1997,43 @@ Widget _buildAlbumCover(int index, double size) {
   );
 }
 
+/// トリガーページ用のアルバムカバー（絵文字 + カウントダウン）
+Widget _buildTriggerAlbumCover(int taskIndex, double size) {
+  final task = taskIndex >= 0 && taskIndex < widget.tasks.length
+      ? widget.tasks[taskIndex]
+      : null;
+  final trigger = task?.trigger;
+  final emoji = trigger?.emoji ?? '⚡';
+
+  final isCurrentPage = _currentPage.type == _PlayerPageType.trigger &&
+      _currentPage.taskIndex == taskIndex;
+
+  // 同じ色相を保ちつつ、明るさを確実に明るい帯（L=0.50〜0.68）に固定
+  // → 暗い背景（deepPurple×black混合）と常にクッキリ差が出る
+  final hsl = HSLColor.fromColor(_dominantColor);
+  final sat = (hsl.saturation + 0.15).clamp(0.4, 1.0);
+  final centerColor = hsl.withSaturation(sat).withLightness(0.68).toColor();
+  final edgeColor   = hsl.withSaturation(sat).withLightness(0.50).toColor();
+
+  return Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      gradient: RadialGradient(
+        center: Alignment.center,
+        radius: 0.85,
+        colors: [centerColor, edgeColor],
+      ),
+    ),
+    child: Center(
+      child: Text(
+        emoji,
+        style: TextStyle(fontSize: size * 0.45),
+      ),
+    ),
+  );
+}
+
 Widget _buildDefaultAlbumCover(double size, {required bool isSingle}) {
   return Container(
     width: size,
@@ -1728,8 +2080,7 @@ Widget _buildDefaultAlbumCover(double size, {required bool isSingle}) {
 }
 
   Widget _buildPageIndicator() {
-  // 🔧 修正：widget.tasksを直接参照
-  final totalPages = widget.isPlayingSingleAlbum ? widget.tasks.length : widget.tasks.length + 1;
+  final totalPages = _pages.length;
   return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: List.generate(totalPages, (index) {
@@ -1750,23 +2101,36 @@ Widget _buildDefaultAlbumCover(double size, {required bool isSingle}) {
   }
 
   Widget _buildSongInfoWithCompletionButton() {
-  final showCompletionButton = !(_currentIndex == 0 && !widget.isPlayingSingleAlbum);
-  
+  final showCompletionButton = !_isCurrentIdealSelf && !_isCurrentTrigger;
+
   int completionCount = 0;
   TaskItem? currentTask;
-  
+
   if (showCompletionButton) {
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
-    // 🔧 修正：widget.tasksを直接参照
+    final actualTaskIndex = _currentTaskIdx;
     if (actualTaskIndex >= 0 && actualTaskIndex < widget.tasks.length) {
       currentTask = widget.tasks[actualTaskIndex];
       completionCount = _todayTaskCompletions[currentTask.id] ?? 0;
     }
   }
-  
+
+  // トリガーページ用：通知時間テキスト
+  String? triggerTimeText;
+  if (_isCurrentTrigger) {
+    final idx = _currentTaskIdx;
+    if (idx >= 0 && idx < widget.tasks.length) {
+      final t = widget.tasks[idx].trigger?.time;
+      if (t != null) {
+        final h = t.hour.toString().padLeft(2, '0');
+        final m = t.minute.toString().padLeft(2, '0');
+        triggerTimeText = '$h:$m';
+      }
+    }
+  }
+
   // 🆕 追加：完了済みかどうかを判定
   final hasCompleted = completionCount > 0;
-  
+
   return Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -1819,7 +2183,9 @@ Widget _buildDefaultAlbumCover(double size, {required bool isSingle}) {
                 width: 32,
                 height: 32,
                 decoration: BoxDecoration(
-                  color: Color.lerp(_dominantColor, Colors.black, 0.6)!, // 🔧 修正：0.7 → 0.5
+                  color: _triggerModeEnabled
+                      ? Color.lerp(_dominantColor, Colors.black, 0.5)!
+                      : Color.lerp(_dominantColor, Colors.black, 0.6)!,
                   shape: BoxShape.circle,
                   border: Border.all(
                     color: hasCompleted ? const Color(0xFF1DB954) : Colors.white,
@@ -1857,6 +2223,23 @@ Widget _buildDefaultAlbumCover(double size, {required bool isSingle}) {
         ),
         const SizedBox(width: 10),
       ],
+
+      // トリガーページ：通知時間を右端に表示（タスク名と同スタイル）
+      if (triggerTimeText != null) ...[
+        const SizedBox(width: 8),
+        Text(
+          triggerTimeText,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 22,
+            letterSpacing: -0.8,
+            fontWeight: FontWeight.w800,
+            fontFamily: 'Hiragino Sans',
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(width: 10),
+      ],
     ],
   );
 }
@@ -1872,56 +2255,70 @@ Widget _buildProgressBar() {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                activeTrackColor: Colors.white,
-                inactiveTrackColor: Colors.white.withOpacity(0.3),
-                thumbColor: Colors.white,
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 6,
+            AnimatedBuilder(
+              animation: _progressAnimationController,
+              builder: (context, child) {
+                _debugFrameCount++;
+                if (_debugFrameCount % 60 == 0) {
+                  print('🖼️ AnimatedBuilder frame#$_debugFrameCount | value=${_progressAnimationController.value.toStringAsFixed(4)} | animating=${_progressAnimationController.isAnimating} | idealSelf=$_isCurrentIdealSelf');
+                }
+                return SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  activeTrackColor: Colors.white,
+                  inactiveTrackColor: Colors.white.withOpacity(0.3),
+                  thumbColor: Colors.white,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 12,
+                  ),
+                  trackHeight: 4,
+                  trackShape: const RoundedRectSliderTrackShape(),
+                  overlayColor: Colors.transparent,
+                  padding: EdgeInsets.zero,
                 ),
-                overlayShape: const RoundSliderOverlayShape(
-                  overlayRadius: 12,
+                child: Slider(
+                  value: _getCurrentTimeProgress().clamp(0.0, 1.0),
+                  onChanged: (value) {},
                 ),
-                trackHeight: 4,
-                trackShape: const RoundedRectSliderTrackShape(),
-                overlayColor: Colors.transparent,
-                padding: EdgeInsets.zero,
-              ),
-              child: Slider(
-                value: _getCurrentTimeProgress().clamp(0.0, 1.0),
-                onChanged: (value) {},
-              ),
+              );
+              },
             ),
             // 🔧 追加：棒人間のプロットを表示
-            if (_currentIndex == 0 && !widget.isPlayingSingleAlbum)
+            if (_isCurrentIdealSelf)
               _buildTaskExecutionPlots(),
           ],
         ),
       ),
       const SizedBox(height: 8),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            _getCurrentTime(),
-            style: TextStyle(
-              color: Colors.white.withOpacity(0.9),
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              fontFamily: 'SF Pro Text',
-            ),
-          ),
-          Text(
-            _getTotalTime(),
-            style: TextStyle(
-              color: Colors.white.withOpacity(0.7),
-              fontSize: 12,
-              fontWeight: FontWeight.w300,
-              fontFamily: 'SF Pro Text',
-            ),
-          ),
-        ],
+      AnimatedBuilder(
+        animation: _progressAnimationController,
+        builder: (context, child) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _getCurrentTime(),
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.9),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  fontFamily: 'SF Pro Text',
+                ),
+              ),
+              Text(
+                _getTotalTime(),
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.7),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w300,
+                  fontFamily: 'SF Pro Text',
+                ),
+              ),
+            ],
+          );
+        },
       ),
     ],
   );
@@ -1930,7 +2327,7 @@ Widget _buildProgressBar() {
 // 【既存メソッドの修正】
 /// 🆕 今日のタスク実行時間をプロット表示（棒人間版）
 Widget _buildTaskExecutionPlots() {
-  if (_currentIndex != 0 || widget.isPlayingSingleAlbum) {
+  if (!_isCurrentIdealSelf) {
     return const SizedBox.shrink();
   }
   
@@ -2009,9 +2406,8 @@ Future<List<Map<String, dynamic>>> _getTodayTaskExecutions() async {
   
   // 現在のタスクを取得
   TaskItem? currentTask;
-  if (_currentIndex > 0 || widget.isPlayingSingleAlbum) {
-    final actualTaskIndex = widget.isPlayingSingleAlbum ? _currentIndex : _currentIndex - 1;
-    // 🔧 修正：widget.tasksを直接参照
+  if (!_isCurrentIdealSelf && !_isCurrentTrigger) {
+    final actualTaskIndex = _currentTaskIdx;
     if (actualTaskIndex >= 0 && actualTaskIndex < widget.tasks.length) {
       currentTask = widget.tasks[actualTaskIndex];
     }
@@ -2072,15 +2468,16 @@ Future<List<Map<String, dynamic>>> _getTodayTaskExecutions() async {
               icon: Icons.skip_previous_rounded,
               onTap: () {
                 if (_currentIndex > 0) {
+                  _stopTriggerCountdown();
                   _animateToPage(_currentIndex - 1);
                 }
               },
               size: 40,
               color: Colors.white,
             ),
-            
+
             const SizedBox(width: 24),
-            
+
             // 再生ボタン
             GestureDetector(
               onTap: _togglePlayPause,
@@ -2106,8 +2503,9 @@ Future<List<Map<String, dynamic>>> _getTodayTaskExecutions() async {
             _buildControlButton(
               icon: Icons.skip_next_rounded,
               onTap: () {
-                final maxIndex = widget.isPlayingSingleAlbum ? _tasks.length - 1 : _tasks.length;
+                final maxIndex = _pages.length - 1;
                 if (_currentIndex < maxIndex) {
+                  _stopTriggerCountdown();
                   _animateToPage(_currentIndex + 1);
                 }
               },
@@ -2155,7 +2553,7 @@ Future<List<Map<String, dynamic>>> _getTodayTaskExecutions() async {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'URLを開けませんでした: $normalizedUrl',
+                      'Could not open URL: $normalizedUrl',
                       style: const TextStyle(fontFamily: 'Hiragino Sans'),
                     ),
                   ),
@@ -2268,10 +2666,7 @@ Future<List<Map<String, dynamic>>> _getTodayTaskExecutions() async {
 
   // 🆕 新規追加メソッド1: Lyric Notesを表示すべきか判定
 bool _shouldShowLyricNotes() {
-  // 最初のページ（理想の自分）では表示しない
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-    return false;
-  }
+  if (_isCurrentIdealSelf || _isCurrentTrigger) return false;
   
   // タスクが存在するか確認
   final task = _getCurrentTask();
@@ -2279,20 +2674,12 @@ bool _shouldShowLyricNotes() {
 }
 
 
-/// 🔧 修正: 現在のタスクを取得（Lyric Note付き）
+/// 現在のタスクを取得（Lyric Note付き）
 TaskItem? _getCurrentTask() {
   TaskItem? task;
-  
-  if (widget.isPlayingSingleAlbum) {
-    // 🔧 修正：widget.tasksを直接参照
-    if (_currentIndex >= 0 && _currentIndex < widget.tasks.length) {
-      task = widget.tasks[_currentIndex];
-    }
-  } else {
-    // 🔧 修正：widget.tasksを直接参照
-    if (_currentIndex > 0 && _currentIndex - 1 < widget.tasks.length) {
-      task = widget.tasks[_currentIndex - 1];
-    }
+  final idx = _currentTaskIdx;
+  if (idx >= 0 && idx < widget.tasks.length) {
+    task = widget.tasks[idx];
   }
   
   if (task == null) return null;
@@ -2317,10 +2704,21 @@ Widget _buildLyricNotes(double coverSize) {
   
   print('🎨 LyricNotesWidget構築: タスク="${task.title}", ID=${task.id}, メモ数=${task.lyricNotes?.length ?? 0}'); // 🔧 追加
   
+  // トリガーモード時: lyrics は通常からほぼ変えず、埋もれない程度に微調整
+  final lyricAlbumColor = _triggerModeEnabled
+      ? () {
+          final hsl = HSLColor.fromColor(_dominantColor);
+          return hsl
+              .withSaturation((hsl.saturation + 0.04).clamp(0.0, 1.0))
+              .withLightness((hsl.lightness + 0.05).clamp(0.0, 1.0))
+              .toColor();
+        }()
+      : _dominantColor;
+
   return LyricNotesWidget(
     task: task,
     albumWidth: coverSize,
-    albumColor: _dominantColor,
+    albumColor: lyricAlbumColor,
     albumId: widget.playingSingleAlbumId,
     isSingleAlbum: widget.isPlayingSingleAlbum,
     onNoteSaved: (taskId, notes) async {
@@ -2345,9 +2743,13 @@ Widget _buildLyricNotes(double coverSize) {
 
 /// 🔧 修正：再生/一時停止アイコンを取得
 IconData _getPlayPauseIcon() {
-  // ライフドリームアルバムの理想像ページ（index=0）は常に一時停止アイコン
-  if (_currentIndex == 0 && !widget.isPlayingSingleAlbum) {
-    return Icons.pause_rounded;  // 🔧 変更：適度な丸み
+  if (_isCurrentIdealSelf) {
+    return Icons.pause_rounded;
+  }
+  if (_isCurrentTrigger) {
+    return _triggerProgressController.isAnimating
+        ? Icons.pause_rounded
+        : Icons.play_arrow_rounded;
   }
   
   // シングルアルバムの場合：_isPlayingの値で判定

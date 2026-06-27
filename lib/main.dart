@@ -1,14 +1,28 @@
 // main.dart - 通知初期化対応版
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:firebase_core/firebase_core.dart'; // ✅ 追加
+import 'package:audioplayers/audioplayers.dart';
+import 'firebase_options.dart';                    // ✅ 追加（後で生成するファイル）
 import 'main_wrapper.dart';
 import 'services/main_wrapper_provider.dart';
-import 'services/habit_breaker_service.dart';  // ✅ 追加
-import 'services/notification_service.dart';   // ✅ 追加
+import 'services/habit_breaker_service.dart';
+import 'services/notification_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
+  // 他アプリの音声を止めないよう最初に設定
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    await AudioPlayer.global.setAudioContext(AudioContext(
+      iOS: AudioContextIOS(
+        category: AVAudioSessionCategory.playback,
+        options: [AVAudioSessionOptions.mixWithOthers],
+      ),
+    ));
+  }
+
   // ✅ 通知システムの初期化（最優先）
   await _initializeNotificationSystem();
   
@@ -31,10 +45,15 @@ void main() async {
   runApp(const LifeTrackApp());
 }
 
-/// ✅ 新規追加：通知システム初期化
 Future<void> _initializeNotificationSystem() async {
   try {
     print('🔔 通知システム初期化開始...');
+
+    // ✅ 追加：Firebaseを最初に初期化
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    print('✅ Firebase初期化完了');
     
     // 1. NotificationServiceを初期化
     final notificationService = NotificationService();
@@ -55,10 +74,10 @@ Future<void> _initializeNotificationSystem() async {
     print('✅ 通知システム初期化完了');
   } catch (e) {
     print('❌ 通知システム初期化エラー: $e');
-    // エラーがあってもアプリは起動させる
   }
 }
 
+// 以下は変更なし（LifeTrackApp クラスそのまま）
 class LifeTrackApp extends StatelessWidget {
   const LifeTrackApp({super.key});
 

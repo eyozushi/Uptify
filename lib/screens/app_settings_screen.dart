@@ -61,7 +61,7 @@ String? _timeValidationError;
   // UI状態
   bool _isLoading = true;
   bool _isSaving = false;
-  String _appVersion = 'v1.2.0';
+  String _appVersion = 'v1.3.0';
 
   @override
   void initState() {
@@ -898,13 +898,15 @@ Widget _buildSleepScheduleInline() {
           hour: _bedtimeHour,
           minute: _bedtimeMinute,
           period: _bedtimePeriod,
-          onHourChanged: (value) => setState(() => _bedtimeHour = value),
-          onMinuteChanged: (value) => setState(() => _bedtimeMinute = value),
-          onPeriodChanged: (value) => setState(() => _bedtimePeriod = value),
+          onTimeChanged: (h, m, p) => setState(() {
+            _bedtimeHour = h;
+            _bedtimeMinute = m;
+            _bedtimePeriod = p;
+          }),
         ),
-        
+
         const SizedBox(height: 12),
-        
+
         // Wake Up
         _buildTimePickerRow(
           label: 'Wake Up',
@@ -912,9 +914,11 @@ Widget _buildSleepScheduleInline() {
           hour: _wakeUpHour,
           minute: _wakeUpMinute,
           period: _wakeUpPeriod,
-          onHourChanged: (value) => setState(() => _wakeUpHour = value),
-          onMinuteChanged: (value) => setState(() => _wakeUpMinute = value),
-          onPeriodChanged: (value) => setState(() => _wakeUpPeriod = value),
+          onTimeChanged: (h, m, p) => setState(() {
+            _wakeUpHour = h;
+            _wakeUpMinute = m;
+            _wakeUpPeriod = p;
+          }),
         ),
         
         // Validation error
@@ -1070,207 +1074,104 @@ Widget _buildCustomIntervalButton() {
 }
 
 
-/// 時刻ピッカー行
+/// 時刻ピッカー行（タップでMaterial TimePickerを開く）
 Widget _buildTimePickerRow({
   required String label,
   required IconData icon,
   required int hour,
   required int minute,
   required String period,
-  required ValueChanged<int> onHourChanged,
-  required ValueChanged<int> onMinuteChanged,
-  required ValueChanged<String> onPeriodChanged,
+  required void Function(int hour, int minute, String period) onTimeChanged,
 }) {
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      // Label with icon
-      Row(
+  final hourStr = hour.toString().padLeft(2, '0');
+  final minuteStr = minute.toString().padLeft(2, '0');
+
+  return GestureDetector(
+    onTap: () async {
+      // 12h → 24h変換
+      final int hour24;
+      if (period == 'AM') {
+        hour24 = hour == 12 ? 0 : hour;
+      } else {
+        hour24 = hour == 12 ? 12 : hour + 12;
+      }
+
+      final result = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay(hour: hour24, minute: minute),
+        builder: (context, child) {
+          return Theme(
+            data: ThemeData.dark().copyWith(
+              colorScheme: const ColorScheme.dark(
+                primary: Color(0xFF1DB954),
+                surface: Color(0xFF282828),
+                onSurface: Colors.white,
+              ),
+              timePickerTheme: const TimePickerThemeData(
+                backgroundColor: Color(0xFF282828),
+              ),
+            ),
+            child: child!,
+          );
+        },
+      );
+
+      if (result != null) {
+        // 24h → 12h変換
+        final int newHour;
+        final String newPeriod;
+        if (result.hour == 0) {
+          newHour = 12;
+          newPeriod = 'AM';
+        } else if (result.hour < 12) {
+          newHour = result.hour;
+          newPeriod = 'AM';
+        } else if (result.hour == 12) {
+          newHour = 12;
+          newPeriod = 'PM';
+        } else {
+          newHour = result.hour - 12;
+          newPeriod = 'PM';
+        }
+        onTimeChanged(newHour, result.minute, newPeriod);
+      }
+    },
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF2A2A2A),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
         children: [
-          Icon(
-            icon,
-            color: const Color(0xFF1DB954),
-            size: 16,
-          ),
-          const SizedBox(width: 6),
+          Icon(icon, color: kAccentColor, size: 18),
+          const SizedBox(width: 10),
           Text(
             label,
             style: TextStyle(
               color: Colors.white.withOpacity(0.8),
               fontSize: 14,
               fontWeight: FontWeight.w500,
-              fontFamily: 'Hiragino Sans',
+              fontFamily: kFontFamily,
             ),
           ),
-        ],
-      ),
-      
-      const SizedBox(height: 8),
-      
-      // Time picker controls
-      Row(
-        children: [
-          // Hour dropdown
-          Expanded(
-            flex: 2,
-            child: _buildTimeDropdown(
-              value: hour,
-              items: List.generate(12, (i) => i + 1),
-              onChanged: onHourChanged,
-            ),
-          ),
-          
-          const SizedBox(width: 4),
-          
-          // Colon
-          const Text(
-            ':',
-            style: TextStyle(
+          const Spacer(),
+          Text(
+            '$hourStr:$minuteStr $period',
+            style: const TextStyle(
               color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w500,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              fontFamily: kFontFamily,
             ),
           ),
-          
-          const SizedBox(width: 4),
-          
-          // Minute dropdown
-          Expanded(
-            flex: 2,
-            child: _buildTimeDropdown(
-              value: minute,
-              items: [0, 15, 30, 45],
-              onChanged: onMinuteChanged,
-            ),
-          ),
-          
-          const SizedBox(width: 8),
-          
-          // AM/PM toggle
-          Expanded(
-            flex: 2,
-            child: _buildPeriodToggle(
-              period: period,
-              onChanged: onPeriodChanged,
-            ),
+          const SizedBox(width: 6),
+          Icon(
+            Icons.chevron_right,
+            color: Colors.white.withOpacity(0.4),
+            size: 20,
           ),
         ],
-      ),
-    ],
-  );
-}
-/// 時刻ドロップダウン
-Widget _buildTimeDropdown({
-  required int value,
-  required List<int> items,
-  required ValueChanged<int> onChanged,
-}) {
-  return Container(
-    height: 44,
-    padding: const EdgeInsets.symmetric(horizontal: 8),
-    decoration: BoxDecoration(
-      color: const Color(0xFF2A2A2A),
-      borderRadius: BorderRadius.circular(8),
-
-    ),
-    child: DropdownButtonHideUnderline(
-      child: DropdownButton<int>(
-        value: value,
-        isExpanded: true,
-        dropdownColor: const Color(0xFF2A2A2A),
-        icon: Icon(
-          Icons.arrow_drop_down,
-          color: Colors.white.withOpacity(0.6),
-        ),
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 16,
-          fontFamily: 'SF Pro Text',
-        ),
-        items: items.map((int item) {
-          return DropdownMenuItem<int>(
-            value: item,
-            child: Center(
-              child: Text(
-                item.toString().padLeft(2, '0'),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontFamily: 'SF Pro Text',
-                ),
-              ),
-            ),
-          );
-        }).toList(),
-        onChanged: (int? newValue) {
-          if (newValue != null) {
-            onChanged(newValue);
-          }
-        },
-      ),
-    ),
-  );
-}
-
-/// AM/PMトグル
-Widget _buildPeriodToggle({
-  required String period,
-  required ValueChanged<String> onChanged,
-}) {
-  return Container(
-    height: 44,
-    decoration: BoxDecoration(
-      color: const Color(0xFF2A2A2A),
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: _buildPeriodButton(
-            label: 'AM',
-            isSelected: period == 'AM',
-            onTap: () => onChanged('AM'),
-            isLeft: true,
-          ),
-        ),
-        Expanded(
-          child: _buildPeriodButton(
-            label: 'PM',
-            isSelected: period == 'PM',
-            onTap: () => onChanged('PM'),
-            isLeft: false,
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-/// AM/PMボタン
-Widget _buildPeriodButton({
-  required String label,
-  required bool isSelected,
-  required VoidCallback onTap,
-  bool isLeft = false,  // この引数は使われていないが、呼び出し元から渡されているので残す
-}) {
-  return GestureDetector(
-    onTap: onTap,
-    child: Container(
-      width: 45,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      decoration: BoxDecoration(
-        color: isSelected ? kAccentColor : Colors.black.withOpacity(0.3),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        label,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: isSelected ? Colors.white : Colors.white.withOpacity(0.5),
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          fontFamily: kFontFamily,
-        ),
       ),
     ),
   );

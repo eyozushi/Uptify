@@ -202,10 +202,25 @@ class _RealityRemasterCameraScreenState extends State<RealityRemasterCameraScree
     backgroundColor: Colors.black,
     body: Stack(
       children: [
-        // カメラプレビュー（16:9のまま全画面表示）
+        // カメラプレビュー（アスペクト比を維持して全画面 cover 表示）
         if (_isInitialized && _cameraController != null)
           Positioned.fill(
-            child: CameraPreview(_cameraController!),
+            child: ClipRect(
+              child: OverflowBox(
+                alignment: Alignment.center,
+                maxWidth: double.infinity,
+                maxHeight: double.infinity,
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  child: SizedBox(
+                    // previewSize は横向き(width>height)で返るので縦表示用に入れ替える
+                    width: _cameraController!.value.previewSize!.height,
+                    height: _cameraController!.value.previewSize!.width,
+                    child: CameraPreview(_cameraController!),
+                  ),
+                ),
+              ),
+            ),
           )
         else
           const Center(

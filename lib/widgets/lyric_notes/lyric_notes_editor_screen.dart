@@ -80,22 +80,29 @@ void initState() {
   }
 
   /// コントローラーを再構築
-  void _rebuildControllers() {
+  void _rebuildControllers({FocusNode? preservedFocusNode, int? preservedIndex}) {
     // 既存のコントローラーを破棄
     for (var controller in _controllers) {
       controller.dispose();
     }
     for (var focusNode in _focusNodes) {
-      focusNode.dispose();
+      // preservedFocusNode は dispose しない（キーボードを維持するため）
+      if (focusNode != preservedFocusNode) {
+        focusNode.dispose();
+      }
     }
-    
+
     _controllers.clear();
     _focusNodes.clear();
-    
+
     // 表示される行のみコントローラーを作成
     final visibleNotes = _getVisibleNotes();
     for (int i = 0; i < visibleNotes.length; i++) {
-      _setupLine(i, visibleNotes[i]);
+      if (preservedFocusNode != null && i == preservedIndex) {
+        _setupLine(i, visibleNotes[i], existingFocusNode: preservedFocusNode);
+      } else {
+        _setupLine(i, visibleNotes[i]);
+      }
     }
   }
 
@@ -145,13 +152,13 @@ List<LyricNoteItem> _getVisibleNotes() {
     return _notes.indexWhere((n) => n.id == targetNote.id);
   }
 
-  void _setupLine(int index, LyricNoteItem note) {
+  void _setupLine(int index, LyricNoteItem note, {FocusNode? existingFocusNode}) {
   // 🆕 修正: 全ての行で _dummyChar を先頭に持つ
   final displayText = note.text.startsWith(_dummyChar) ? note.text : _dummyChar + note.text;
-  
+
   final controller = TextEditingController(text: displayText);
-  final focusNode = FocusNode();
-  
+  final focusNode = existingFocusNode ?? FocusNode();
+
   _controllers.add(controller);
   _focusNodes.add(focusNode);
   
@@ -2043,6 +2050,11 @@ if (currentNote.level == 3 && currentNote.parentId != null) {
     // 🔧 修正：前の行のコントローラーとテキスト長を先に取得
     final prevController = _controllers[visibleIndex - 1];
     final prevLength = prevController.text.length;
+
+    // キーボードを消さないため、rebuild 前に前の行へフォーカス移動し FocusNode を保存
+    final targetIndex = visibleIndex - 1;
+    final preservedFocusNode = _focusNodes[targetIndex];
+    preservedFocusNode.requestFocus();
     
     
     print('🔍 削除開始: level=${currentNote.level}, id=${currentNote.id}, text="${currentNote.text}"');
@@ -2098,22 +2110,18 @@ if (currentNote.level == 3 && currentNote.parentId != null) {
     }
     
     setState(() {
-      _rebuildControllers();
+      _rebuildControllers(
+        preservedFocusNode: preservedFocusNode,
+        preservedIndex: targetIndex,
+      );
     });
-    
-    // 🔧 修正：削除後に前の行の最後にフォーカスとカーソル位置を設定
+
+    // カーソル位置を設定（フォーカスは既に移動済みなので requestFocus 不要）
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _isUpdating = false;
-      
-      if (visibleIndex - 1 >= 0 && visibleIndex - 1 < _focusNodes.length) {
-        _focusNodes[visibleIndex - 1].requestFocus();
-        
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (visibleIndex - 1 < _controllers.length) {
-            _controllers[visibleIndex - 1].selection = 
-                TextSelection.collapsed(offset: prevLength);
-          }
-        });
+      if (targetIndex < _controllers.length) {
+        _controllers[targetIndex].selection =
+            TextSelection.collapsed(offset: prevLength);
       }
     });
   }
@@ -2175,18 +2183,22 @@ void _toggleCollapse(int visibleIndex) {
   final isCurrentlyCollapsed = note.isCollapsed;
   
   _isUpdating = true;
-  
+
+  // キーボードを維持しカーソルを表示するため、rebuild 前にフォーカスを移動し FocusNode を保存
+  final parentFocusNode = visibleIndex < _focusNodes.length ? _focusNodes[visibleIndex] : null;
+  parentFocusNode?.requestFocus();
+
   if (isCurrentlyCollapsed) {
     // 展開：この親/子の子要素が既に存在するかチェック
     final childLevel = note.level + 1;
     final hasChildren = _notes.any((n) => n.parentId == note.id && n.level == childLevel);
-    
+
     // 🔧 修正：isCollapsed を false にする
     _notes[realIndex] = note.copyWith(isCollapsed: false);
-    
+
     // 🐛 デバッグ：変更後の状態を確認
     print('🔍 Toggle後（展開）: level=${_notes[realIndex].level}, isCollapsed=${_notes[realIndex].isCollapsed}');
-    
+
     if (!hasChildren) {
   // 子要素がない場合のみ、新しい子要素を作成
   // 🆕 修正: 親の直後に挿入
@@ -2196,24 +2208,48 @@ void _toggleCollapse(int visibleIndex) {
     parentId: note.id,
   ));
 }
-    
+
     setState(() {
-      _rebuildControllers();
+      _rebuildControllers(
+        preservedFocusNode: parentFocusNode,
+        preservedIndex: visibleIndex,
+      );
     });
-    
+
     _isUpdating = false;
+
+    // カーソルをテキスト末尾に設定
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (visibleIndex < _controllers.length) {
+        _controllers[visibleIndex].selection = TextSelection.collapsed(
+          offset: _controllers[visibleIndex].text.length,
+        );
+      }
+    });
   } else {
     // 折りたたみ：isCollapsedをtrueに（子要素は残す）
     _notes[realIndex] = note.copyWith(isCollapsed: true);
-    
+
     // 🐛 デバッグ：変更後の状態を確認
     print('🔍 Toggle後（折りたたみ）: level=${_notes[realIndex].level}, isCollapsed=${_notes[realIndex].isCollapsed}');
-    
+
     setState(() {
-      _rebuildControllers();
+      _rebuildControllers(
+        preservedFocusNode: parentFocusNode,
+        preservedIndex: visibleIndex,
+      );
     });
-    
+
     _isUpdating = false;
+
+    // カーソルをテキスト末尾に設定
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (visibleIndex < _controllers.length) {
+        _controllers[visibleIndex].selection = TextSelection.collapsed(
+          offset: _controllers[visibleIndex].text.length,
+        );
+      }
+    });
   }
   
   _saveNotes();
@@ -2342,7 +2378,10 @@ double _getHintLeftPadding(int level, bool isLevel2Listified) {
   
   final note = _notes[realIndex];
   final hintText = _getHintText(visibleIndex);
-  
+
+  final fontSize = (note.level <= 1) ? 24.0 : 18.0;
+  final fontWeight = (note.level <= 1) ? FontWeight.w800 : FontWeight.w700;
+
   // Level 2 がリスト化されているかを判定
   final hasGrandchildren = _notes.any((n) => n.parentId == note.id && n.level == 3);
   final isLevel2Listified = note.level == 2 && (hasGrandchildren || note.isCollapsed == true); 
@@ -2382,15 +2421,14 @@ double _getHintLeftPadding(int level, bool isLevel2Listified) {
     },
     child: Container(
       width: 20,
-      height: 16 * 1.3,
-      // 🔧 修正: padding を削除（または top: 0）
+      height: 24 * 1.3,
       child: Text(
         note.isCollapsed ? '→' : '↓',
         style: GoogleFonts.inter(
           color: Colors.white,
-          fontSize: 16,
+          fontSize: 24,
           height: 1.3,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
         ).copyWith(
           fontFamilyFallback: const ['Hiragino Sans'],
         ),
@@ -2413,12 +2451,12 @@ if (note.level == 2) ...[
       },
       child: Container(
         width: 20,
-        height: 16 * 1.3,
+        height: 18 * 1.3,
         child: Text(
           note.isCollapsed ? '→' : '↓',
           style: GoogleFonts.inter(
             color: Colors.white,
-            fontSize: 16,
+            fontSize: 18,
             height: 1.3,
             fontWeight: FontWeight.w700,
           ).copyWith(
@@ -2544,9 +2582,9 @@ if (note.level == 3)
   ),
   style: GoogleFonts.inter(
     color: Colors.white,
-    fontSize: 16,
+    fontSize: fontSize,
     height: 1.3,
-    fontWeight: FontWeight.w400,
+    fontWeight: fontWeight,
     letterSpacing: 0,
   ).copyWith(
     fontFamilyFallback: const ['Hiragino Sans'],
@@ -2649,9 +2687,9 @@ AnimatedBuilder(
             dynamicHintText,
             style: GoogleFonts.inter(
               color: Colors.white.withOpacity(0.3),
-              fontSize: 16,
+              fontSize: fontSize,
               height: 1.3,
-              fontWeight: FontWeight.w400,
+              fontWeight: fontWeight,
               letterSpacing: 0,
             ).copyWith(
               fontFamilyFallback: const ['Hiragino Sans'],

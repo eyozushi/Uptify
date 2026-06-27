@@ -238,7 +238,7 @@ Widget build(BuildContext context) {
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: _loadConcertData,
-              child: const Text('再試行'),
+              child: const Text('Retry'),
             ),
           ],
         ),
@@ -415,7 +415,7 @@ Widget build(BuildContext context) {
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: _loadConcertData,
-              child: const Text('再試行'),
+              child: const Text('Retry'),
             ),
           ],
         ),
